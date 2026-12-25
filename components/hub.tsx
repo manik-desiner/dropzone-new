@@ -1,0 +1,452 @@
+"use client";
+import { useState, useRef, useEffect } from "react";
+import { VoiceProvider } from "./voice";
+import {
+  Map,
+  ChartNoAxesColumn,
+  Clapperboard,
+  MessagesSquare,
+  ArrowRight,
+  ArrowUpRight,
+  Menu,
+  X,
+  UserRound,
+  Play,
+  Bookmark,
+  LayoutGrid,
+  House,
+  Trash2,
+  ChevronsDown,
+  Palette,
+} from "lucide-react";
+import { client } from "@/lib/auth-client";
+import { history, remove, save } from "@/app/actions";
+import { Entry, Work, names, fresh, load, tidy } from "@/lib/work";
+import Editor from "./editor";
+import Login from "./login";
+import Profile from "./profile";
+import Avatar from "./avatar";
+import ThemePicker from "./theme";
+import { About, Terms, Privacy } from "./info";
+const icons = [Map, ChartNoAxesColumn, Clapperboard, MessagesSquare];
+const desc = [
+  "Map out drops and squad rotations.",
+  "Track results and spot patterns.",
+  "Break down clips with timed notes.",
+  "Discuss your strategies with your teammates online.",
+];
+// Display order of the cards / tool lists, as tool ids: saved work stores the
+// id (kind), so changing this order never moves anyone's plans or stats.
+const order = [0, 3, 2, 1];
+export default function Hub() {
+  const { data: session, refetch } = client.useSession();
+  const [menu, toggle] = useState(false),
+    [themeOpen, setThemeOpen] = useState(false),
+    [view, set] = useState("Home"),
+    [squad, setSquad] = useState(false),
+    [rows, store] = useState<Entry[]>([]),
+    [work, edit] = useState<Work>(fresh(0)),
+    [id, identify] = useState<string>(),
+    [busy, wait] = useState(false),
+    [armDelete, setArm] = useState(""),
+    [error, warn] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null),
+    intent = useRef("");
+  function login(action = "") {
+    intent.current = action;
+    toggle(false);
+    dialog.current?.showModal();
+  }
+  async function run(fn: () => Promise<void>) {
+    wait(true);
+    warn("");
+    try {
+      await fn();
+    } catch {
+      warn(
+        "Could not sync your work. Check your connection and sign in again if needed.",
+      );
+    } finally {
+      wait(false);
+    }
+  }
+  function go(next: string) {
+    toggle(false);
+    warn("");
+    if ((next === "Saved" || next === "Profile") && !session)
+      return login(next === "Saved" ? "library" : "profile");
+    set(next);
+    window.scrollTo(0, 0);
+    if (next === "Saved" || next === "Profile" || (next === "Editor" && session))
+      run(async () => store(await history()));
+  }
+  // `fromSquad` is true only when the Map Planner is opened from the team's
+  // "Start planning" button, so the squad roster shows only on that path.
+  function open(kind: number, row?: Entry, fromSquad = false) {
+    setSquad(fromSquad);
+    identify(row?.id);
+    edit(row ? load(row.data) : fresh(kind));
+    go("Editor");
+  }
+  function submit() {
+    if (!session) return login("save");
+    persist();
+  }
+  function persist() {
+    const w = tidy(work);
+    // The Map Planner has no title field any more: name the plan after its
+    // map and the save time so it is easy to find in the library.
+    if (!w.title.trim()) {
+      const d = new Date();
+      const date = d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+      const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+      w.title = `${w.map} plan · ${date} ${time}`.slice(0, 80);
+    }
+    run(async () => {
+      identify(await save(w, id));
+      store(await history());
+      set("Saved");
+      window.scrollTo(0, 0);
+    });
+  }
+  useEffect(() => {
+    if (!session) {
+      store([]);
+      return;
+    }
+    if (intent.current) {
+      const action = intent.current;
+      intent.current = "";
+      if (action === "save") persist();
+      else if (action === "library") go("Saved");
+      else if (action === "profile") go("Profile");
+    }
+  }, [session?.user.id]);
+  const nav = (
+    <>
+      {["Home", "Tools", "Saved", "Profile"].map((n, i) => {
+        const Icon = [House, LayoutGrid, Bookmark, UserRound][i];
+        return (
+          <button
+            key={n}
+            aria-current={view === n ? "page" : undefined}
+            onClick={(e) => {
+              // Taps/clicks should not leave keyboard-style focus on the tab;
+              // keyboard activation (detail === 0) keeps focus as expected.
+              if (e.detail > 0) e.currentTarget.blur();
+              go(n);
+            }}
+          >
+            <Icon size={17} />
+            {n === "Saved" ? "My Library" : n}
+          </button>
+        );
+      })}
+    </>
+  );
+  const cards = (
+    <section>
+      <h2>
+        <i />
+        {view === "Home" ? "Training tools" : "All tools"}
+      </h2>
+      <div className="cards">
+        {order.map((i) => {
+          const name = names[i],
+            Icon = icons[i];
+          return (
+            <button className="card" key={name} onClick={() => open(i)}>
+              <span
+                className={i === 3 ? "art artSquad" : "art"}
+                style={
+                  i === 3
+                    ? undefined
+                    : { backgroundPosition: `${50 * (i % 3)}% ${[37, 42, 28][i]}%` }
+                }
+              />
+              <span className="symbol">
+                <Icon />
+              </span>
+              <span className="caption">
+                <strong>{name}</strong>
+                <span>{desc[i]}</span>
+              </span>
+              <ArrowUpRight className="launch" />
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+  return (
+    <VoiceProvider
+      user={
+        session?.user
+          ? { id: session.user.id, name: session.user.name }
+          : null
+      }
+    >
+      <header>
+        <div className="wrap flex items-center justify-between">
+          <button className="brand" onClick={() => go("Home")}>
+            <ChevronsDown strokeWidth={4} />
+            DROP<b>ZONE</b>
+          </button>
+          <nav>{nav}</nav>
+          <div className="flex items-center gap-3">
+            {session ? (
+              <>
+                <button
+                  className="avatarBtn"
+                  aria-label="Open profile"
+                  title={session.user.name}
+                  onClick={() => go("Profile")}
+                >
+                  <Avatar
+                    name={session.user.name}
+                    image={session.user.image}
+                    size={38}
+                  />
+                </button>
+                <button
+                  className="outlineBtn"
+                  onClick={async () => {
+                    await client.signOut();
+                    store([]);
+                    edit(fresh(0));
+                    go("Home");
+                  }}
+                >
+                  Sign out
+                </button>
+              </>
+            ) : (
+              <button className="primary small" onClick={() => login()}>
+                <UserRound size={17} />
+                Log in
+              </button>
+            )}
+            <button
+              className="outlineBtn themeBtn"
+              aria-label="Theme"
+              title="Theme"
+              aria-expanded={themeOpen}
+              onClick={() => setThemeOpen(!themeOpen)}
+            >
+              <Palette size={17} />
+              Theme
+            </button>
+            <button
+              aria-label="Menu"
+              aria-expanded={menu}
+              className="md:hidden"
+              onClick={() => toggle(!menu)}
+            >
+              {menu ? <X /> : <Menu />}
+            </button>
+          </div>
+        </div>
+        {themeOpen && (
+          <div className="themePop">
+            <ThemePicker />
+          </div>
+        )}
+        {menu && (
+          <aside>
+            {nav}
+            <ThemePicker />
+          </aside>
+        )}
+      </header>
+      <main className="wrap">
+        {error && <p role="alert">{error}</p>}
+        {view === "Home" && (
+          <div className="hero">
+            <div className="eyebrow">
+              PUBG MOBILE <em /> BGMI
+            </div>
+            <h1>
+              Plan smarter.
+              <br />
+              <b>Win more.</b>
+            </h1>
+            <p>
+              Plan your rotations, track performance, review gameplay and talk
+              strategy with your squad in one free training hub.
+            </p>
+            <div className="flex items-center gap-3">
+              <button className="primary" onClick={() => open(0)}>
+                Start planning <ArrowRight size={18} />
+              </button>
+              <button className="guide" onClick={() => go("Guide")}>
+                <Play size={16} fill="currentColor" />
+                How it works
+              </button>
+            </div>
+          </div>
+        )}
+        {(view === "Home" || view === "Tools") && cards}
+        {view === "Guide" && (
+          <section>
+            <h2>
+              <i />
+              How it works
+            </h2>
+            <p>
+              Choose a tool to start. Try it as a guest, then log in to save
+              your work for free.
+            </p>
+            {[
+              "Pick a map, then use the tools panel to draw routes, zones, lines, shapes and squad markers. Undo, redo or export the plan as an image.",
+              "Post a message on the shared squad board, ask questions and plan together. Everyone can read it; log in to post.",
+              "Open a local clip, pause on a decision and add a timestamp. Write what you would change next time.",
+              "Enter one match at a time. Compare your placement, eliminations and damage against your saved averages.",
+            ].map((text, oi) => (
+              <button key={text} className="row" onClick={() => open(order[oi])}>
+                <span>
+                  <strong>{names[order[oi]]}</strong>
+                  {text}
+                </span>
+                <ArrowRight />
+              </button>
+            ))}
+          </section>
+        )}
+        {view === "About" && (
+          <About start={() => open(0)} tools={() => go("Tools")} />
+        )}
+        {view === "Terms" && <Terms />}
+        {view === "Privacy" && <Privacy />}
+        {view === "Editor" && (
+          <Editor
+            key={id ?? work.kind}
+            work={work}
+            edit={edit}
+            submit={submit}
+            busy={busy}
+            rows={rows}
+            back={() => go("Tools")}
+            plan={() => open(0, undefined, true)}
+            squad={squad}
+            user={session?.user ? { id: session.user.id, name: session.user.name } : null}
+            login={() => login()}
+          />
+        )}
+        {view === "Profile" && session && (
+          <Profile user={session.user} rows={rows} refetch={refetch} />
+        )}
+        {view === "Saved" && session && (
+          <section>
+            <h2>
+              <i />
+              My library
+            </h2>
+            <p>
+              {session.user.name} ·{" "}
+              {busy ? "Syncing…" : `${rows.length} saved items`}
+            </p>
+            {!busy && !rows.length && (
+              <button className="primary mt-5" onClick={() => go("Tools")}>
+                Explore tools <ArrowRight />
+              </button>
+            )}
+            {rows.map((r) => (
+              <div key={r.id} className="row">
+                <button
+                  className="text-left grow"
+                  onClick={() => open(r.data.kind, r)}
+                >
+                  <span>
+                    <strong>{r.data.title}</strong>
+                    {names[r.data.kind]} ·{" "}
+                    {new Date(r.updated).toLocaleDateString()}
+                  </span>
+                </button>
+                <button
+                  disabled={busy}
+                  aria-label={armDelete === r.id ? "Confirm delete" : "Delete"}
+                  className={armDelete === r.id ? "armed" : undefined}
+                  onClick={() => {
+                    // Two-step confirm inside the page: native confirm() is
+                    // blocked inside embedded previews.
+                    if (armDelete !== r.id) {
+                      setArm(r.id);
+                      return;
+                    }
+                    setArm("");
+                    run(async () => {
+                      await remove(r.id);
+                      store(await history());
+                    });
+                  }}
+                >
+                  {armDelete === r.id ? (
+                    <span className="armText">Delete?</span>
+                  ) : (
+                    <Trash2 size={19} />
+                  )}
+                </button>
+              </div>
+            ))}
+          </section>
+        )}
+      </main>
+      <footer className="siteFoot">
+        <div className="wrap">
+          <div className="footGrid">
+            <div className="footBrand">
+              <button className="brand" onClick={() => go("Home")}>
+                <ChevronsDown strokeWidth={4} />
+                DROP<b>ZONE</b>
+              </button>
+              <p>
+                Free training hub for PUBG Mobile and BGMI squads. Plan
+                rotations, track match stats, review clips and talk strategy
+                with your team, all in one place.
+              </p>
+            </div>
+            <div className="footCol">
+              <h3>Explore</h3>
+              <button onClick={() => go("Home")}>Home</button>
+              <button onClick={() => go("Tools")}>Tools</button>
+              <button onClick={() => go("Guide")}>How it works</button>
+            </div>
+            <div className="footCol">
+              <h3>Dropzone</h3>
+              <button onClick={() => go("About")}>About us</button>
+              <button onClick={() => open(0)}>Map Planner</button>
+              <button onClick={() => open(3)}>Team Discussion</button>
+            </div>
+            <div className="footCol">
+              <h3>Legal</h3>
+              <button onClick={() => go("Terms")}>Terms &amp; Conditions</button>
+              <button onClick={() => go("Privacy")}>Privacy Policy</button>
+            </div>
+          </div>
+          <div className="footBase">
+            <span>
+              © {new Date().getFullYear()} Dropzone. All rights reserved.
+            </span>
+            <span>
+              Independent fan project. Not affiliated with or endorsed by
+              Krafton, Tencent, Level Infinite or BGMI.
+            </span>
+          </div>
+        </div>
+      </footer>
+      <dialog
+        ref={dialog}
+        aria-label="Player account"
+        onClose={(e) => e.currentTarget.querySelector("form")?.reset()}
+        onCancel={() => (intent.current = "")}
+      >
+        <Login
+          close={(success) => {
+            if (!success) intent.current = "";
+            dialog.current?.close();
+          }}
+        />
+      </dialog>
+    </VoiceProvider>
+  );
+}

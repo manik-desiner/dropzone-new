@@ -1,0 +1,53 @@
+import "@fontsource/barlow-condensed/800-italic.css";
+import "@fontsource/inter/400.css";
+import "@fontsource/inter/600.css";
+import "leaflet/dist/leaflet.css";
+import "./globals.css";
+export const metadata = {
+  title: "Dropzone | PUBG Mobile & BGMI Training Hub",
+  description:
+    "Plan squad rotations, track your match stats and review gameplay for free.",
+};
+export const viewport = { themeColor: "#0c0d10", colorScheme: "dark" };
+// Applies the saved theme (see lib/theme.ts) before the page paints, so a
+// light or custom theme never flashes the dark one first.
+const themeBoot = `(function(){try{
+var d={mode:"dark",custom:{bg:"#131a24",accent:"#ffbd22",text:"#f4f6fa"}},t=d,h=/^#[0-9a-f]{6}$/i;
+try{var r=JSON.parse(localStorage.getItem("dropzone-theme")||"null");
+if(r&&typeof r==="object"){var c=r.custom||{};
+t={mode:r.mode==="light"||r.mode==="custom"?r.mode:"dark",custom:{bg:h.test(c.bg||"")?c.bg:d.custom.bg,accent:h.test(c.accent||"")?c.accent:d.custom.accent,text:h.test(c.text||"")?c.text:d.custom.text}}}}catch(e){}
+var el=document.documentElement;el.dataset.theme=t.mode;var bg=t.mode==="light"?"#f2f3f5":"#0c0d10";
+if(t.mode==="custom"){
+var lum=function(x){var n=parseInt(x.slice(1),16),a=[(n>>16)&255,(n>>8)&255,n&255].map(function(v){v/=255;return v<=.03928?v/12.92:Math.pow((v+.055)/1.055,2.4)});return .2126*a[0]+.7152*a[1]+.0722*a[2]};
+el.style.setProperty("--background",t.custom.bg);el.style.setProperty("--primary",t.custom.accent);el.style.setProperty("--foreground",t.custom.text);
+el.style.setProperty("--on-primary",lum(t.custom.accent)>.42?"#101216":"#ffffff");
+var con=function(x,y){var a=lum(x),b=lum(y);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)};
+var mix=function(x,y,k){var p=parseInt(x.slice(1),16),q=parseInt(y.slice(1),16),o="#";
+[16,8,0].forEach(function(s){var v=Math.round(((p>>s)&255)+((((q>>s)&255)-((p>>s)&255))*k));o+=(v<16?"0":"")+v.toString(16)});return o};
+var ink=t.custom.accent;
+if(con(ink,t.custom.bg)<4.5){var tw=lum(t.custom.bg)>.4?"#000000":"#ffffff",lo=0,hi=1;
+for(var i=0;i<14;i++){var m=(lo+hi)/2;if(con(mix(ink,tw,m),t.custom.bg)>=4.5)hi=m;else lo=m}
+ink=mix(ink,tw,hi)}
+el.style.setProperty("--accent-ink",ink);
+el.style.colorScheme=lum(t.custom.bg)>.5?"light":"dark";bg=t.custom.bg}
+var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",bg)
+}catch(e){}})();`;
+export default function Layout({ children }: { children: React.ReactNode }) {
+  return (
+    // data-theme starts as the dark default so the server HTML matches what the
+    // boot script below leaves in place. suppressHydrationWarning is needed
+    // because that script may switch data-theme / inline CSS variables to the
+    // saved light or custom theme before React hydrates.
+    <html
+      lang="en"
+      className="bg-background"
+      data-theme="dark"
+      suppressHydrationWarning
+    >
+      <body className="font-sans antialiased">
+        <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
+        {children}
+      </body>
+    </html>
+  );
+}

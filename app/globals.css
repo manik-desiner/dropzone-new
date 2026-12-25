@@ -1,0 +1,2918 @@
+@import "tailwindcss";
+:root {
+  --background: #0c0d10;
+  --card: #17191e;
+  --primary: #ffbd22;
+  --foreground: #fafafa;
+  --muted: #b6b8bf;
+  --line: color-mix(in srgb, var(--foreground) 12%, transparent);
+  /* Text/icon colour on top of a --primary filled control. */
+  --on-primary: #0c0d10;
+  /* Accent used for TEXT and icons on the page background. Same as --primary
+     in the dark theme; darker in light / custom themes so it stays readable. */
+  --accent-ink: var(--primary);
+  /* Floating controls over the map (fullscreen buttons, tool strip). */
+  --chrome: #14161be6;
+  /* Fullscreen bottom tools panel and fullscreen backdrop. */
+  --sheet: #0c0d10f5;
+  --map-bg: #0a0b0e;
+  color-scheme: dark;
+}
+/* Light theme: same layout, light surfaces and dark ink. */
+:root[data-theme="light"] {
+  --background: #f2f3f5;
+  --card: #ffffff;
+  --primary: #cf8500;
+  --foreground: #14161b;
+  --muted: #555963;
+  --on-primary: #14161b;
+  --accent-ink: #9a5d00;
+  --chrome: #fffffff0;
+  --sheet: #fffffff5;
+  --map-bg: #dde1e6;
+  color-scheme: light;
+}
+/* Custom theme: background / accent / text come from the user (inline CSS
+   variables set by lib/theme.ts); the rest is derived from them. */
+:root[data-theme="custom"] {
+  --card: color-mix(in srgb, var(--foreground) 7%, var(--background));
+  --muted: color-mix(in srgb, var(--foreground) 68%, var(--background));
+  --chrome: color-mix(in srgb, var(--background) 90%, transparent);
+  --sheet: color-mix(in srgb, var(--background) 95%, transparent);
+  --map-bg: color-mix(in srgb, var(--background) 92%, #000);
+}
+@theme inline {
+  --font-sans: "Inter", sans-serif;
+  --color-primary: var(--primary);
+  --color-background: var(--background);
+}
+body {
+  color: var(--foreground);
+  font-size: 14px;
+  line-height: 1.55;
+}
+button {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font-weight: 600;
+  transition: 0.2s;
+}
+button:hover,
+button:focus-visible {
+  color: var(--accent-ink);
+}
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.wrap {
+  width: min(1180px, 91%);
+  margin: auto;
+}
+header {
+  border-bottom: 1px solid var(--line);
+  /* Stays pinned to the top while the page scrolls. */
+  position: sticky;
+  top: 0;
+  z-index: 1001;
+  background: var(--background);
+}
+header > .wrap {
+  height: 68px;
+}
+.brand,
+h1,
+h2,
+strong {
+  font:
+    italic 800 26px/0.98 "Barlow Condensed",
+    sans-serif;
+  text-transform: uppercase;
+}
+.brand {
+  gap: 0;
+  letter-spacing: -0.5px;
+}
+.brand svg {
+  width: 33px;
+  height: 33px;
+  margin-right: 5px;
+  color: var(--accent-ink);
+  transform: skewX(-10deg);
+}
+b {
+  color: var(--accent-ink);
+  font-weight: inherit;
+}
+nav {
+  display: none;
+}
+aside {
+  position: absolute;
+  top: 100%;
+  width: 100%;
+  background: var(--card);
+  padding: 12px 5%;
+  box-shadow: 0 15px 25px var(--background);
+}
+aside button {
+  height: 44px;
+}
+nav button,
+aside button {
+  color: var(--muted);
+}
+[aria-current] {
+  color: var(--accent-ink);
+  box-shadow: inset 0 -2px var(--primary);
+}
+/* Header tabs: the selected tab is marked by the gold underline alone. The
+   browser's default focus rectangle hugs the whole tall tab, so after tapping
+   a tab (phones) it looked like a stray box drawn round the selected item.
+   Tapping draws nothing extra; keyboard focus gets the same underline in a
+   softer shade so it is still visible. */
+header nav button,
+header aside button {
+  white-space: nowrap;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+header nav button:focus-visible,
+header aside button:focus-visible {
+  color: var(--accent-ink);
+}
+header nav button:focus-visible:not([aria-current]),
+header aside button:focus-visible:not([aria-current]) {
+  box-shadow: inset 0 -2px color-mix(in srgb, var(--primary) 55%, transparent);
+}
+header .outlineBtn,
+header .primary,
+header .avatarBtn {
+  white-space: nowrap;
+}
+.primary,
+.outlineBtn,
+.guide {
+  height: 46px;
+  padding-inline: 20px;
+  border-radius: 7px;
+}
+.primary {
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 700;
+}
+.primary:hover,
+.primary:focus-visible {
+  background: var(--foreground);
+  color: var(--background);
+}
+.outlineBtn,
+.guide {
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--background) 52%, transparent);
+}
+.small,
+.outlineBtn {
+  height: 37px;
+  padding-inline: 15px;
+}
+.hero {
+  margin-top: 20px;
+  border-radius: 15px;
+  overflow: hidden;
+  padding: 36px 20px 24px;
+  /* The hero sits on a dark photo, so its text stays light in every theme. */
+  color: #fafafa;
+  background:
+    linear-gradient(90deg, #08090de8, transparent 94%),
+    linear-gradient(0deg, #090a0dfc, transparent 70%),
+    url(/zone.webp) 57% top/cover;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  letter-spacing: 1.4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-ink);
+}
+/* On the dark photo banner the bright accent is the readable one. */
+.hero .eyebrow,
+.hero b {
+  color: var(--primary);
+}
+em {
+  width: 4px;
+  height: 4px;
+  background: currentColor;
+  transform: rotate(45deg);
+}
+h1 {
+  font-size: clamp(41px, 11.9vw, 70px);
+  line-height: 0.94;
+  margin: 20px 0 16px;
+  letter-spacing: -0.018em;
+}
+.hero p {
+  max-width: 410px;
+  margin-bottom: 24px;
+  color: inherit;
+  opacity: 0.85;
+  text-wrap: pretty;
+}
+section {
+  margin-top: 32px;
+}
+h2 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 29px;
+}
+i {
+  width: 6px;
+  height: 0.77em;
+  transform: skew(-15deg);
+  background: var(--primary);
+  box-shadow: 8px 0 var(--primary);
+  margin-right: 8px;
+  margin-left: 3px;
+}
+section > h2 {
+  margin-bottom: 20px;
+}
+.cards {
+  display: grid;
+  gap: 16px;
+}
+.card {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  height: 185px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  text-align: left;
+  padding: 18px;
+}
+.art,
+.art:after {
+  position: absolute;
+  inset: 0;
+}
+.art {
+  background-image: url(/tools.webp);
+  background-size: 300% auto;
+  z-index: -1;
+  transition: 0.35s;
+}
+.art:after {
+  content: "";
+  background:
+    linear-gradient(0deg, var(--card) 10%, color-mix(in srgb, var(--card) 88%, transparent) 34%, transparent 86%),
+    linear-gradient(90deg, color-mix(in srgb, var(--card) 64%, transparent), transparent 68%);
+}
+.card:hover {
+  border-color: var(--accent-ink);
+}
+.card:hover .art {
+  transform: scale(1.05);
+}
+.symbol {
+  padding: 10px;
+  color: var(--accent-ink);
+  background: var(--background);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.launch {
+  position: absolute;
+  top: 20px;
+  right: 18px;
+  filter: drop-shadow(0 0 3px var(--background));
+}
+strong {
+  display: block;
+  font-size: 28px;
+  margin-bottom: 7px;
+  overflow-wrap: anywhere;
+}
+.caption span,
+p,
+.row {
+  font-weight: 400;
+  color: var(--muted);
+}
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  text-align: left;
+  padding: 22px 0;
+  border-bottom: 1px solid var(--line);
+}
+.row strong {
+  color: var(--foreground);
+}
+.row svg {
+  flex-shrink: 0;
+}
+.row button {
+  justify-content: flex-start;
+}
+.panel,
+dialog {
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--foreground);
+  border-radius: 14px;
+  padding: 22px;
+  min-width: 0;
+}
+.panel {
+  display: grid;
+  align-content: start;
+  row-gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+dialog {
+  margin: auto;
+  width: min(410px, 94%);
+  padding: 28px;
+}
+dialog::backdrop {
+  background: #08090dcc;
+  backdrop-filter: blur(6px);
+}
+input,
+textarea {
+  display: block;
+  margin-top: 6px;
+  width: 100%;
+  background: var(--background);
+  padding: 11px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-size: 16px;
+}
+input::file-selector-button {
+  color: var(--accent-ink);
+  cursor: pointer;
+  margin-right: 10px;
+}
+p {
+  overflow-wrap: anywhere;
+}
+[role="alert"] {
+  color: var(--accent-ink);
+  margin-block: 14px;
+}
+@media (max-width: 600px) {
+  .hero button {
+    font-size: 13px;
+    padding-inline: 11px;
+    gap: 6px;
+    height: 42px;
+  }
+  .hero .guide {
+    border: none;
+    background: none;
+    padding-inline: 0;
+  }
+  .hero > div:last-child {
+    gap: 16px;
+  }
+  .hero p {
+    max-width: 270px;
+  }
+  .hero {
+    background-position:
+      center,
+      center,
+      52% top;
+    text-shadow: 0 2px 8px var(--background);
+  }
+  .wrap {
+    width: 92%;
+  }
+}
+@media (min-width: 768px) {
+  nav {
+    display: flex;
+    height: 100%;
+    gap: 34px;
+  }
+  aside,
+  button[aria-label="Menu"] {
+    display: none;
+  }
+  header > .wrap {
+    height: 76px;
+  }
+  .brand {
+    font-size: 31px;
+  }
+  .brand svg {
+    width: 40px;
+    height: 40px;
+  }
+  .small {
+    height: 40px;
+    padding-inline: 22px;
+  }
+  .hero {
+    margin-top: 32px;
+    padding: clamp(38px, 4vw, 60px);
+    background:
+      linear-gradient(90deg, #090a0df2 0%, #090a0d99 34%, transparent 68%),
+      url(/zone.webp) center 18% / cover;
+  }
+  .eyebrow {
+    font-size: 13px;
+    letter-spacing: 2px;
+  }
+  h1 {
+    font-size: clamp(60px, 6.3vw, 88px);
+  }
+  .hero p {
+    font-size: 16px;
+    margin-bottom: 28px;
+  }
+  .cards {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 20px;
+  }
+  .card {
+    height: clamp(230px, 19vw, 270px);
+    padding: 23px;
+  }
+  section {
+    margin-top: 40px;
+  }
+  h2 {
+    font-size: 34px;
+  }
+  strong {
+    font-size: 32px;
+  }
+  .launch {
+    right: 23px;
+    top: 24px;
+  }
+}
+/* Tablet widths (placed after the desktop header rules so they win):
+   keep every header label on one line without crowding. */
+@media (min-width: 768px) and (max-width: 1099px) {
+  /* Tablet widths: keep every header label on one line without crowding. */
+  nav {
+    gap: 12px;
+  }
+  nav button {
+    gap: 5px;
+    font-size: 12.5px;
+  }
+  header > .wrap > div {
+    gap: 6px;
+  }
+  header .outlineBtn,
+  header .primary {
+    padding-inline: 10px;
+  }
+}
+/* Narrow tablets: drop the Theme label (icon stays, with its tooltip). */
+@media (min-width: 768px) and (max-width: 820px) {
+  header .themeBtn {
+    font-size: 0;
+    gap: 0;
+    width: 40px;
+    padding-inline: 0;
+  }
+}
+
+
+/* Profile */
+.avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--primary) 20%, var(--card));
+  color: var(--accent-ink);
+  border: 2px solid var(--primary);
+  font: italic 800 18px/1 "Barlow Condensed", sans-serif;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+.avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.avatarBtn {
+  padding: 0;
+  border-radius: 50%;
+  background: none;
+}
+.avatarBtn:hover {
+  filter: brightness(1.12);
+}
+.profile {
+  display: grid;
+  gap: 16px;
+  max-width: 720px;
+}
+.profileHead {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+.profileHead strong {
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+.profileHead p {
+  margin: 0;
+  color: var(--foreground);
+}
+.profileHead .smallNote {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.stats > div {
+  display: grid;
+  gap: 2px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+}
+.stats b {
+  font: italic 800 30px/1 "Barlow Condensed", sans-serif;
+}
+.stats span {
+  font-size: 12px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.profile h3 {
+  font: italic 800 20px/1 "Barlow Condensed", sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+.profile input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.linkBtn {
+  display: inline-flex;
+  margin-left: 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (min-width: 600px) {
+  .stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* Map picker + select */
+select {
+  display: block;
+  margin-top: 6px;
+  width: 100%;
+  background: var(--background);
+  padding: 11px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-size: 16px;
+  color: var(--foreground);
+}
+.fieldLabel {
+  margin-bottom: 6px;
+  color: var(--foreground);
+  font-weight: 600;
+}
+.mapPicker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.mapPicker button {
+  height: 44px;
+  padding-inline: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--background);
+  color: var(--muted);
+  font: italic 800 18px/1 "Barlow Condensed", sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.mapPicker button:hover {
+  border-color: var(--accent-ink);
+  color: var(--foreground);
+}
+.mapPicker button.active {
+  background: var(--primary);
+  border-color: var(--accent-ink);
+  color: var(--on-primary);
+}
+.mapPicker button.active:hover {
+  background: var(--foreground);
+  border-color: var(--foreground);
+  color: var(--background);
+}
+
+/* Strategy planner */
+.plannerWrap {
+  position: relative;
+}
+.plannerMap {
+  height: min(84vw, 520px);
+  width: 100%;
+  /* Vertical swipes scroll the page; pinch/double-tap zoom is blocked on the
+     map. Planner.tsx switches this to touch-action:none while a drag-drawing
+     tool (pencil, line, rectangle, ...) is active so those gestures draw. */
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+  border-radius: 10px;
+  background: var(--map-bg);
+  border: 1px solid var(--line);
+  z-index: 0;
+}
+.toggleBar {
+  width: 100%;
+}
+.planTabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.planTabs button {
+  height: 40px;
+  border-radius: 9px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  background: var(--background);
+}
+.planTabs button.active {
+  background: var(--primary);
+  color: var(--on-primary);
+  border-color: var(--accent-ink);
+  font-weight: 700;
+}
+.planTabs button.active:hover {
+  background: var(--foreground);
+  color: var(--background);
+}
+.toolBox {
+  display: grid;
+  gap: 12px;
+}
+.toolHead {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.toolGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.toolGrid button {
+  flex-direction: column;
+  gap: 4px;
+  height: 60px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--background);
+  color: var(--foreground);
+}
+.toolGrid button.active {
+  background: var(--primary);
+  border-color: var(--accent-ink);
+  color: var(--on-primary);
+  font-weight: 700;
+}
+.toolGrid button.active:hover {
+  background: var(--foreground);
+  color: var(--background);
+}
+.swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.swatches button {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  padding: 0;
+}
+.swatches button.active {
+  border-color: var(--foreground);
+  box-shadow: inset 0 0 0 2px var(--background);
+}
+.swatchCustom {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: conic-gradient(#ef4444, #facc15, #34d399, #22d3ee, #3b82f6, #e879f9, #ef4444);
+  color: #fff;
+  font-weight: 800;
+  text-shadow: 0 0 3px #000;
+  cursor: pointer;
+  overflow: hidden;
+}
+.swatchCustom input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  margin: 0;
+  padding: 0;
+}
+.planRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.planRow select {
+  margin-top: 0;
+  flex: 1 1 130px;
+  width: auto;
+}
+.chip {
+  height: 38px;
+  padding-inline: 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+}
+.chip.active {
+  background: var(--primary);
+  color: var(--on-primary);
+  border-color: var(--accent-ink);
+  font-weight: 700;
+}
+.chip.active:hover {
+  background: var(--foreground);
+  color: var(--background);
+}
+.chip.danger {
+  color: #f87171;
+}
+.chip.step {
+  cursor: default;
+  gap: 7px;
+  padding-inline: 10px;
+}
+.chip.step button {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 16px;
+  padding: 0;
+}
+.chip.step b {
+  display: inline;
+  min-width: 20px;
+  text-align: center;
+  font: inherit;
+  color: var(--accent-ink);
+  text-transform: none;
+}
+.knowList {
+  display: grid;
+  gap: 6px;
+}
+.knowRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--background);
+  font-weight: 500;
+  cursor: pointer;
+}
+.knowRow input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent-ink);
+  flex-shrink: 0;
+}
+.knowRow span {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+.knowSwitch {
+  margin: 0;
+}
+.planNote {
+  margin: -4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+/* Knowledge tab buttons ("View all Building", "Modify knowledge", ...):
+   full-width rows like PIVAGA's knowledge panel. */
+.knowBtn {
+  width: 100%;
+  height: 40px;
+  padding-inline: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.knowBtn.active {
+  background: var(--primary);
+  border-color: var(--accent-ink);
+  color: var(--on-primary);
+  font-weight: 700;
+}
+.knowBtn.active:hover {
+  background: var(--foreground);
+  color: var(--background);
+}
+.knowCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding-inline: 6px;
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.toolHead .knowCount {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+.knowChev {
+  margin-left: auto;
+  transition: transform 0.15s;
+}
+.knowChev.flip {
+  transform: rotate(180deg);
+}
+.delList {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.delList .chip {
+  height: 36px;
+  padding-inline: 8px;
+  font-size: 12px;
+  text-align: center;
+  justify-content: center;
+}
+.spotList {
+  display: grid;
+  gap: 6px;
+  max-height: 220px;
+  overflow: auto;
+}
+.spotRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 13px;
+}
+.spotRow span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.spotRow svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.spotRow b {
+  display: inline;
+  font: inherit;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.spotRow button {
+  padding: 4px;
+  color: #f87171;
+}
+
+/* Map pins (Leaflet div icons) */
+.pinWrap {
+  background: none;
+  border: none;
+}
+.pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  font-family: "Barlow Condensed", sans-serif;
+  font-weight: 800;
+  font-style: italic;
+  line-height: 1;
+  user-select: none;
+  pointer-events: none;
+}
+/* Route tool: light dashes that march from the start to the end of the
+   line. The offset moves by one dash pattern (14 + 12 = 26) per loop so the
+   motion is seamless. */
+.routeFlow {
+  animation: routeFlow 0.9s linear infinite;
+}
+@keyframes routeFlow {
+  to {
+    stroke-dashoffset: -26;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .routeFlow {
+    animation: none;
+  }
+}
+.pinWrap.leaflet-interactive .pin {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.pinNum {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--c);
+  color: #0c0d10;
+  border: 2px solid #0c0d10;
+  font-size: 15px;
+}
+.pinMark {
+  width: 30px;
+  height: 30px;
+  border-radius: 50% 50% 50% 4px;
+  background: var(--c);
+  color: #0c0d10;
+  border: 2px solid #0c0d10;
+  font-size: 17px;
+  box-shadow: 0 2px 6px #0008;
+}
+.pinMarkIcon {
+  border-radius: 50%;
+  color: #fff;
+}
+.pinMarkIcon svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+.pinKnow {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background: #f4f4f5;
+  color: #0c0d10;
+  border: 2px solid #0c0d10;
+  font-size: 14px;
+  box-shadow: 0 2px 6px #0008;
+}
+.pinKnow svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+/* Knowledge marker picked in Modify mode: yellow ring. */
+.pinKnow.pinPicked {
+  box-shadow:
+    0 0 0 3px #ffbd22,
+    0 2px 6px #0008;
+}
+/* Built-in map knowledge markers are small so hundreds of them stay
+   readable without burying the map. */
+.pinKnow.pinSm {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border-width: 1.5px;
+  box-shadow: 0 1px 4px #0006;
+}
+.pinKnow.pinSm svg {
+  width: 12px;
+  height: 12px;
+}
+.pinKnow.pinSm.pinPicked {
+  box-shadow:
+    0 0 0 3px #ffbd22,
+    0 2px 6px #0008;
+}
+/* Built-in Cluster: pill with the cluster icon and the building count. */
+.pinKnow.pinCluster {
+  width: auto;
+  height: 18px;
+  padding: 0 6px 0 4px;
+  gap: 2px;
+  border-radius: 9px;
+  background: #f4f4f5;
+}
+.pinKnow.pinCluster svg {
+  width: 11px;
+  height: 11px;
+}
+.pinCluster b {
+  font-size: 12px;
+  font-style: normal;
+  letter-spacing: 0.2px;
+}
+/* Built-in Compound: name label at the centre of the dashed area outline. */
+.pinComp {
+  width: auto;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1.5px solid #ffffffa6;
+  background: #0c0d10cc;
+  color: #fff;
+  font-size: 12px;
+  font-style: normal;
+  letter-spacing: 0.3px;
+  text-shadow: 0 1px 2px #000;
+}
+.pinComp.pinPicked {
+  border-color: #ffbd22;
+  box-shadow: 0 0 0 3px #ffbd22;
+}
+/* "View all Building" list: search field and rows. */
+.buildSearch {
+  width: 100%;
+  margin: 6px 0 4px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  color: inherit;
+  font-size: 14px;
+}
+.spotRow .bComp {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+.spotRow .bComp small {
+  opacity: 0.65;
+  font-size: 12px;
+}
+.spotRow button.bFocus {
+  color: #ffbd22;
+}
+.spotRow.focus {
+  outline: 1px solid #ffbd22;
+}
+.pinText {
+  background: #0c0d10e6;
+  color: var(--c);
+  border: 2px solid var(--c);
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 19px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.mapPicker.five {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (min-width: 420px) {
+  .toolGrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* Zones list */
+.zoneList {
+  display: grid;
+  gap: 6px;
+}
+.zoneRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--background);
+  padding-right: 8px;
+}
+.zoneRow.active {
+  border-color: var(--accent-ink);
+}
+.zoneName {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  justify-content: flex-start;
+  gap: 10px;
+  padding-inline: 10px 4px;
+  background: none;
+  color: var(--foreground);
+  font-weight: 500;
+  font-size: 14px;
+}
+.zoneName i {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border-radius: 50%;
+  border: 2px solid var(--foreground);
+  background: none;
+  box-shadow: none;
+  transform: none;
+  flex-shrink: 0;
+}
+.zoneRow.active .zoneName i {
+  border-color: var(--accent-ink);
+  box-shadow: inset 0 0 0 3px var(--primary);
+}
+.zoneName em {
+  /* the global `em` rule (a rotated 4px diamond used in headings) would
+     otherwise turn this label into a tiny rotated box */
+  width: auto;
+  height: auto;
+  background: none;
+  transform: none;
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-style: normal;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.zoneRow.active .zoneName em {
+  color: var(--accent-ink);
+}
+.switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 42px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 24%, var(--background));
+  border: 1px solid var(--line);
+  transition: 0.2s;
+}
+.switch span {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--foreground);
+  transition: 0.2s;
+}
+.switch.on {
+  background: var(--primary);
+  border-color: var(--accent-ink);
+}
+.switch.on span {
+  left: 20px;
+  background: var(--background);
+}
+.switch:hover {
+  color: inherit;
+  filter: brightness(1.1);
+}
+.zoneDel {
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+}
+.zoneDel:hover,
+.zoneDel:focus-visible {
+  color: #f87171;
+}
+.pinZone {
+  color: #fff;
+  background: #0c0d10cc;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  width: 26px;
+  height: 26px;
+  font-size: 15px;
+}
+
+/* Fullscreen map button */
+.mapFullBtn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 600;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 12px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+  color: var(--foreground);
+  box-shadow: 0 4px 14px #0006;
+}
+.mapFullBtn:hover,
+.mapFullBtn:focus-visible {
+  color: var(--accent-ink);
+  border-color: var(--accent-ink);
+}
+/* Undo / Redo (top-left) and Zoom +/- (top-right, below the fullscreen
+   button) floating on the map in fullscreen, each stacked vertically */
+.mapHistory,
+.mapZoom {
+  position: absolute;
+  z-index: 800;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mapHistory {
+  top: 10px;
+  left: 10px;
+}
+.mapZoom {
+  top: 64px;
+  right: 10px;
+}
+.mapHistory button,
+.mapFsSquad button,
+.mapZoom button {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+  color: var(--foreground);
+  box-shadow: 0 4px 14px #0006;
+}
+.mapHistory button:hover:not(:disabled),
+.mapHistory button:focus-visible,
+.mapFsSquad button:hover,
+.mapFsSquad button:focus-visible,
+.mapZoom button:hover,
+.mapZoom button:focus-visible {
+  color: var(--accent-ink);
+  border-color: var(--accent-ink);
+}
+/* Fullscreen: squad buttons (players + chat) stacked below Zoom out. */
+.mapFsSquad {
+  position: absolute;
+  z-index: 800;
+  top: 172px;
+  right: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mapFsSquad button.active,
+.mapFsSquad button.active:hover,
+.mapFsSquad button.active:focus-visible {
+  background: var(--primary);
+  border-color: var(--accent-ink);
+  color: var(--on-primary);
+}
+/* Floating panels opened by the fullscreen squad buttons. */
+.fsSquadPanel,
+.fsChatPanel {
+  position: absolute;
+  z-index: 790;
+  top: 10px;
+  right: 64px;
+  width: min(300px, calc(100% - 80px));
+  max-height: calc(100% - 20px);
+  overflow-y: auto;
+  border-radius: 13px;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 30px #0009;
+}
+.fsSquadPanel {
+  padding: 12px 14px;
+}
+.fsChatPanel {
+  padding: 0;
+}
+.fsChatPanel .chatPanel {
+  margin-top: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.fsChatPanel .chatPanel.compact .chatList {
+  max-height: 240px;
+}
+.fsChatPanel .chatHeadCount {
+  margin-left: 6px;
+}
+.fsChatPanel .chatPanel.compact .teamCount {
+  display: inline;
+}
+.mapHistory button:disabled {
+  opacity: 0.4;
+}
+.mapHistory button.active,
+.mapHistory button.active:hover,
+.mapHistory button.active:focus-visible {
+  background: var(--primary);
+  border-color: var(--accent-ink);
+  color: var(--on-primary);
+}
+/* Fullscreen tool strip: the drawing-tool buttons stacked in one column on
+   the left edge, below Undo/Redo/Erase. Separate from the tools panel — it
+   stays visible whatever the panel's Hide/Show state. Only shown on wide
+   fullscreen (≥768px, see the media query at the end of this file). */
+.toolRail {
+  display: none;
+}
+.toolRail button {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 11px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+  color: var(--foreground);
+  box-shadow: 0 4px 14px #0006;
+}
+.toolRail button:hover,
+.toolRail button:focus-visible {
+  color: var(--accent-ink);
+  border-color: var(--accent-ink);
+}
+.toolRail button.active,
+.toolRail button.active:hover,
+.toolRail button.active:focus-visible {
+  background: var(--primary);
+  border-color: var(--accent-ink);
+  color: var(--on-primary);
+}
+.stage {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.stageTools {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+/* Fullscreen: only the map, with the tools as a floating panel on top of it. */
+.stage.isFull,
+.stage:fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--background);
+  padding: 0;
+  display: block;
+  /* No pinch-zoom of the page while fullscreen; vertical panning (the tools
+     panel) stays allowed. */
+  touch-action: pan-y;
+}
+.stage.isFull > div:not(.plannerWrap):not(.stageTools):not(.replayWrap),
+.stage:fullscreen > div:not(.plannerWrap):not(.stageTools):not(.replayWrap) {
+  display: none;
+}
+.stage.isFull .plannerWrap,
+.stage:fullscreen .plannerWrap {
+  position: absolute;
+  inset: 0;
+}
+.stage.isFull .plannerMap,
+.stage:fullscreen .plannerMap {
+  height: 100%;
+  width: 100%;
+  border-radius: 0;
+  border: none;
+}
+.stage.isFull .stageTools,
+.stage:fullscreen .stageTools {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 700;
+  max-height: 54vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  align-content: start;
+  padding: 12px;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 10px 30px #000c;
+}
+/* Drag handle at the top of the fullscreen tools panel: pull it (or the top
+   of the panel) down to hide the panel. */
+.panelGrip {
+  display: none;
+}
+.stage.isFull .panelGrip,
+.stage:fullscreen .panelGrip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  margin: -8px 0 -8px;
+  cursor: grab;
+  touch-action: none;
+}
+.panelGrip span {
+  width: 46px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--muted);
+}
+.stage.isFull .stageTools.pulling,
+.stage:fullscreen .stageTools.pulling {
+  transition: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.stage.isFull .mapFullBtn,
+.stage:fullscreen .mapFullBtn {
+  position: fixed;
+  z-index: 800;
+}
+
+/* Inline text-label field in the tools panel */
+.labelBox textarea,
+.labelBox input[type="text"] {
+  flex: 1 1 140px;
+  min-width: 0;
+  height: 38px;
+  margin-top: 0;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 14px;
+}
+.labelBox input[type="text"]:focus {
+  outline: none;
+  border-color: var(--accent-ink);
+}
+/* Armed delete buttons (two-step confirm) */
+.row button.armed {
+  color: #ff6b6b;
+  border-color: #ff6b6b;
+  padding-inline: 8px;
+}
+.armText {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* Team Discussion: shared squad board (list of posts + composer). */
+.discuss {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 22px;
+}
+.discuss .toolHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.discussHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.discuss .spin {
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.postList {
+  display: grid;
+  gap: 14px;
+  max-height: 56vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.post {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.post:last-child {
+  border-bottom: 0;
+}
+.postAvatar {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  color: var(--on-primary);
+  background: var(--primary);
+}
+.postMain {
+  min-width: 0;
+  flex: 1;
+}
+.postMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+.postMeta strong {
+  display: inline;
+  font-size: 15px;
+  margin: 0;
+  color: var(--foreground);
+}
+.postMeta span {
+  color: var(--muted);
+}
+.postDel {
+  margin-left: auto;
+  height: 28px;
+  padding-inline: 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+}
+.postDel:hover {
+  border-color: var(--line);
+}
+.postDel.danger {
+  color: #fff;
+  background: #dc2626;
+  border-color: #dc2626;
+}
+.postBody {
+  margin: 0;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.composer .composerBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.composer textarea {
+  width: 100%;
+}
+.composerActs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.iconBtn {
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border-radius: 9px;
+  flex: 0 0 auto;
+}
+.postPanel {
+  padding-block: 8px;
+}
+.postPanel .postList {
+  max-height: 56vh;
+}
+/* Team Discussion: squad chat (live messages between team members). */
+.chatPanel {
+  margin-top: 14px;
+}
+/* Compact chat inside the Map Planner (opened from a team). */
+.chatPanel.compact {
+  margin-top: 12px;
+}
+.chatPanel.compact .chatList {
+  max-height: 220px;
+}
+/* Keep the compact header on one line: the Show/Hide button is enough. */
+.chatPanel.compact .teamCount {
+  display: none;
+}
+.chatPanel.compact .toolHead {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.chatPanel.compact .chatBubble {
+  font-size: 13.5px;
+}
+.chatLive {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 2px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+.chatLive i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--primary);
+  animation: chatPulse 1.6s ease-in-out infinite;
+}
+@keyframes chatPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chatLive i {
+    animation: none;
+  }
+}
+/* Shared squad planner: live status line in the planner's tools panel. */
+.squadSync {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.squadSync.err {
+  color: #f87171;
+}
+.squadSync .chatLive {
+  margin-left: 0;
+  flex: none;
+}
+.squadSync.err .chatLive {
+  display: none;
+}
+.chatEmpty {
+  margin: 10px 0 0;
+}
+.chatList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  max-height: 340px;
+  overflow-y: auto;
+  padding-right: 4px;
+  overscroll-behavior: contain;
+}
+.chatMsg {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: 88%;
+  align-self: flex-start;
+}
+.chatMsg.mine {
+  align-self: flex-end;
+}
+.chatMsg .postAvatar {
+  width: 28px;
+  height: 28px;
+  font-size: 12px;
+}
+.chatBubbleWrap {
+  min-width: 0;
+}
+.chatMsg.mine .chatBubbleWrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.chatMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 3px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.chatMeta strong {
+  color: var(--foreground);
+  font-weight: 600;
+  font-size: 12px;
+}
+.chatMeta .postDel {
+  margin-left: 0;
+  height: 24px;
+  padding-inline: 6px;
+}
+.chatBubble {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 13px 13px 13px 4px;
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  border: 1px solid var(--line);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.chatMsg.mine .chatBubble {
+  border-radius: 13px 13px 4px 13px;
+  background: var(--primary);
+  color: var(--on-primary);
+  border-color: transparent;
+  font-weight: 600;
+}
+.chatComposer {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  margin-top: 12px;
+}
+.chatInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-top: 0;
+}
+.chatSend {
+  flex: 0 0 auto;
+  width: auto;
+  height: auto;
+  padding-inline: 16px;
+  gap: 6px;
+}
+.chatSend:disabled {
+  opacity: 0.55;
+}
+.chatError {
+  margin: 8px 0 0;
+}
+/* Replay Review: open a video by YouTube / Kick link (live or normal). */
+.videoLink {
+  display: grid;
+  gap: 6px;
+}
+.videoLinkRow {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+.videoLinkRow input {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-top: 0;
+}
+.videoLinkRow button {
+  flex: 0 0 auto;
+  height: 46px;
+}
+.videoEmbed {
+  display: grid;
+  gap: 10px;
+}
+.videoFrame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #000;
+}
+.videoFrame iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+.videoBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.videoTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* Team Discussion: squad team panel (invite with a code, join, lead). */
+.teamPanel .toolHead,
+.squadBox .toolHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.teamCount {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.teamLogin {
+  justify-self: start;
+}
+.teamOpts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.teamOpt {
+  display: grid;
+  gap: 5px;
+  align-content: start;
+  justify-items: start;
+  height: auto;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--background);
+  color: var(--foreground);
+  text-align: left;
+  white-space: normal;
+  line-height: 1.35;
+}
+.teamOpt:hover,
+.teamOpt:focus-visible {
+  color: var(--foreground);
+  border-color: var(--accent-ink);
+}
+.teamOpt.active {
+  border-color: var(--primary);
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
+.teamOptIcon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  margin-bottom: 4px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  color: var(--accent-ink);
+}
+.teamOpt strong {
+  display: block;
+  margin: 0;
+  font: 600 14px/1.3 "Inter", sans-serif;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--foreground);
+}
+.teamOpt > span:last-child {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.teamJoin {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.teamJoin label {
+  flex: 1 1 170px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.teamJoin input {
+  margin-top: 6px;
+  font-weight: 700;
+  font-size: 18px;
+  line-height: 1.2;
+  letter-spacing: 4px;
+  text-transform: uppercase;
+}
+.teamJoin input::placeholder {
+  font-weight: 500;
+  letter-spacing: 2px;
+  color: var(--muted);
+  opacity: 0.75;
+}
+.teamJoin button {
+  flex: 0 0 auto;
+  height: 46px;
+  padding-inline: 20px;
+}
+.teamCodeBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 13px 15px;
+  border: 1px dashed var(--primary);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+}
+.teamLabel {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.teamCodeText {
+  display: block;
+  margin-top: 2px;
+  font: 700 30px/1.1 "Inter", sans-serif;
+  letter-spacing: 6px;
+  color: var(--accent-ink);
+  user-select: all;
+  -webkit-user-select: all;
+}
+.teamMembers {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.teamMember {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.teamMember:last-child {
+  border-bottom: 0;
+}
+.teamMemberName {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.teamMemberText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.teamMe {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  line-height: 1.5;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+.teamBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+}
+.teamLeaderBtn,
+.teamDanger {
+  flex: 0 0 auto;
+  gap: 6px;
+  height: 34px;
+  font-size: 12.5px;
+}
+.teamLeaderBtn:hover,
+.teamLeaderBtn:focus-visible {
+  color: var(--foreground);
+  border-color: var(--accent-ink);
+}
+.teamDanger:hover,
+.teamDanger:focus-visible {
+  color: #dc2626;
+  border-color: #dc2626;
+}
+.teamLeaderBtn.armed,
+.teamDanger.armed,
+.teamLeaderBtn.armed:hover,
+.teamDanger.armed:hover {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #fff;
+}
+.teamFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.teamHint {
+  flex: 1 1 220px;
+  margin: 0;
+}
+/* Squad roster shown on the Map Planner (who joined from Team Discussion). */
+.squadBox {
+  margin: 12px 0 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--sheet);
+}
+.squadBox .teamMembers {
+  margin-top: 2px;
+}
+.squadBox .teamMembers[hidden] {
+  display: none;
+}
+.squadActs {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.squadToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+.squadToggle:hover,
+.squadToggle:focus-visible {
+  color: var(--foreground);
+}
+.squadToggle svg {
+  transition: transform 0.15s;
+}
+.squadToggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+/* 'Start planning' under the member list once the squad is formed. */
+.teamStart {
+  width: 100%;
+  justify-content: center;
+  margin-top: 12px;
+}
+/* Login dialog: Log in / Create account switch. */
+.authTabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--background);
+}
+.authTabs button {
+  height: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+}
+.authTabs button.active {
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 700;
+}
+
+/* Team Discussion card: its own squad banner instead of the tools sprite. */
+.art.artSquad {
+  background-image: url(/squad.webp);
+  background-position: 50% 26%;
+  background-size: cover;
+}
+.art.artSquad:after {
+  background:
+    linear-gradient(0deg, var(--card) 26%, color-mix(in srgb, var(--card) 90%, transparent) 48%, transparent 82%),
+    linear-gradient(90deg, color-mix(in srgb, var(--card) 56%, transparent), transparent 74%);
+}
+
+/* Tools panel: only the active tab's tools are shown in the normal layout. */
+.toolBox.tabOff {
+  display: none;
+}
+
+/* Desktop / wide fullscreen (≥768px, so desktop-mode previews in narrow panes
+   such as Chrome's 980px desktop viewport also match): the tools panel is the
+   same bottom sheet as on phones (grip, Hide/Show Panel bar, Strategy | Info
+   tabs, scrollable, max-height 54vh) — it just starts to the right of the
+   fixed drawing-tool strip so the two never overlap. The Strategy tab's box
+   holds the same Drawing Tools grid (buttons, colour, grid, zones) as on
+   phones, and the fixed left strip is a second, independent set of the same
+   tool buttons. */
+/* Replay Review: the video sits in the same fullscreen stage as the map
+   planner — fullscreen shows the video filling the screen with the review
+   tools in the floating bottom panel (no map, so no left tool rail). */
+.replayStage .replayWrap {
+  position: relative;
+}
+/* The frame holds the device video. In normal mode it is an in-flow black
+   rounded box whose height is set by the component; the <video> inside is
+   positioned and (when rotated) transformed by the component, so the picture
+   can be turned by quarter turns and the drawing layer follows. */
+.replayStage .vFrame {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #000;
+}
+.replayStage video {
+  display: block;
+  background: #000;
+}
+.replayStage .vFrame video {
+  position: absolute;
+  /* Tailwind's base reset caps media at max-width:100%; the video is laid
+     out in JS (and may be wider than the frame before it is turned), so
+     lift the cap. */
+  max-width: none;
+  max-height: none;
+}
+.stage.isFull .vFrame,
+.stage:fullscreen .vFrame {
+  position: absolute;
+  inset: 0;
+  height: auto;
+  border-radius: 0;
+}
+/* Replay Review: own playback bar for the device video. The browser's
+   native controls are not used, so phones no longer keep a big play/pause
+   icon in the middle of a paused video on top of the drawings. Normal mode:
+   a strip under the video. Fullscreen: it floats at the bottom of the video
+   area, just above the tools sheet. */
+.vCtl {
+  position: relative;
+  z-index: 520;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  margin-top: 8px;
+  border-radius: 12px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+}
+.vCtl .vPlay {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 10px;
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.vCtl .vPlay:hover,
+.vCtl .vPlay:focus-visible {
+  filter: brightness(1.08);
+}
+.vCtl .vRot {
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--foreground);
+}
+.vCtl .vRot:hover,
+.vCtl .vRot:focus-visible {
+  color: var(--accent-ink);
+  border-color: var(--accent-ink);
+}
+.vCtl .vSeek {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.vCtl .vSeek:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.vCtl .vTime {
+  flex: 0 0 auto;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.replayStage .replayWrap video {
+  cursor: pointer;
+}
+.stage.isFull .vCtl,
+.stage:fullscreen .vCtl {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  width: min(680px, calc(100% - 20px));
+  margin: 0;
+  background: #0b0d12cc;
+  border-color: #ffffff26;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.stage.isFull .vCtl .vTime,
+.stage:fullscreen .vCtl .vTime {
+  color: #e7e9ee;
+}
+.stage.isFull .vCtl .vRot,
+.stage:fullscreen .vCtl .vRot {
+  color: #e7e9ee;
+  border-color: #ffffff33;
+  background: #ffffff12;
+}
+.replayEmpty {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 6px;
+  min-height: 200px;
+  padding: 24px 16px;
+  border-radius: 12px;
+  border: 1px dashed var(--line);
+  background: var(--background);
+  color: var(--muted);
+  text-align: center;
+}
+.replayEmpty p {
+  margin: 0;
+  font-weight: 700;
+  color: var(--foreground);
+}
+.replayEmpty span {
+  font-size: 13px;
+  line-height: 1.45;
+}
+.stage.isFull.replayStage,
+.stage.replayStage:fullscreen {
+  background: #000;
+}
+.stage.isFull .replayWrap,
+.stage:fullscreen .replayWrap {
+  position: absolute;
+  inset: 0;
+  background: #000;
+}
+.stage.isFull.replayStage video,
+.stage.replayStage:fullscreen video {
+  max-height: none;
+  border-radius: 0;
+  background: #000;
+  object-fit: contain;
+}
+.replayStage.isFull .videoEmbed,
+.replayStage:fullscreen .videoEmbed {
+  display: block;
+  height: 100%;
+}
+.replayStage.isFull .videoFrame,
+.replayStage:fullscreen .videoFrame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  border: 0;
+  border-radius: 0;
+}
+.reviewBox textarea {
+  min-height: 110px;
+  resize: vertical;
+}
+/* Replay Review annotation layer: SVG drawings laid over the visible video
+   picture (positioned by React). It only takes touches while a drawing tool
+   is active; with no tool picked every tap goes to the video / player. */
+.videoLayer {
+  position: absolute;
+  z-index: 500;
+  /* The layer box itself never takes taps — otherwise it would sit over the
+     video's own play button and control bar. Only the SVG inside gets
+     pointer events, and only while a drawing tool is picked (.vd.on). */
+  pointer-events: none;
+}
+.videoLayer .vd {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.videoLayer .vd.on {
+  pointer-events: auto;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+.videoLayer .vd.on.drawing,
+.videoLayer .vd.on.zoning {
+  touch-action: none;
+}
+.videoLayer .vd.on.erasing {
+  cursor: pointer;
+}
+.videoLayer .vd.on.zoning {
+  cursor: move;
+}
+.videoLayer svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+@media (min-width: 768px) {
+  .stage.isFull .stageTools,
+  .stage:fullscreen .stageTools {
+    left: 68px;
+  }
+  .stage.isFull .toolRail,
+  .stage:fullscreen .toolRail {
+    display: flex;
+    position: fixed;
+    left: 10px;
+    top: 172px;
+    bottom: 12px;
+    width: 50px;
+    padding: 4px;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+    z-index: 760;
+  }
+  .stage.isFull .toolRail::-webkit-scrollbar,
+  .stage:fullscreen .toolRail::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Short desktop windows (e.g. a landscape tablet or a 700px-tall preview):
+   compact the fullscreen tool strip so all 15 tools still fit in one column
+   without scrolling. */
+@media (min-width: 768px) and (max-height: 880px) {
+  .stage.isFull .toolRail,
+  .stage:fullscreen .toolRail {
+    width: 40px;
+    gap: 3px;
+    padding: 4px;
+  }
+  .stage.isFull .toolRail button,
+  .stage:fullscreen .toolRail button {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+  }
+}
+
+/* ---------- Theme picker (menu / header popover) ---------- */
+.themeBtn {
+  display: none;
+  height: 37px;
+  padding-inline: 13px;
+  gap: 7px;
+}
+@media (min-width: 768px) {
+  .themeBtn {
+    display: flex;
+  }
+}
+.themePick {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+  text-align: left;
+}
+aside .themePick {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.themeHead {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.themeModes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.themeModes button {
+  height: 40px;
+  padding: 0;
+  gap: 6px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+.themeModes button.active,
+.themeModes button.active:hover {
+  background: var(--primary);
+  border-color: var(--accent-ink);
+  color: var(--on-primary);
+  font-weight: 700;
+}
+.themeColors {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.themeColors label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.themeColors input[type="color"] {
+  width: 52px;
+  height: 32px;
+  margin: 0;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  cursor: pointer;
+}
+.themeReset {
+  justify-self: start;
+  height: 34px;
+  gap: 6px;
+}
+.themeNote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.themePop {
+  position: absolute;
+  top: 100%;
+  right: max(4%, calc((100% - 1180px) / 2));
+  z-index: 1002;
+  width: min(320px, 92vw);
+  padding: 14px;
+  margin-top: 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 18px 40px #0007;
+}
+.themePop .themePick {
+  margin-top: 0;
+}
+
+/* Squad voice: mic / speaker controls (Team Discussion, planner squad panel
+   and fullscreen planner squad chat). */
+.voicePanel {
+  margin-top: 14px;
+}
+.voicePanel.compact {
+  margin-top: 12px;
+}
+.voicePanel .toolHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.voicePanel.compact .toolHead {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.voicePanel .voiceNote {
+  margin: 0;
+}
+.voicePanel.compact .voiceNote {
+  font-size: 13px;
+}
+.voiceJoin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 42px;
+  padding-inline: 18px;
+  justify-self: start;
+}
+.voiceCtl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.voiceBtn,
+.voiceLeave {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding-inline: 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--background) 60%, transparent);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+.voiceBtn:hover,
+.voiceBtn:focus-visible,
+.voiceLeave:hover,
+.voiceLeave:focus-visible {
+  border-color: color-mix(in srgb, var(--foreground) 32%, transparent);
+}
+.voiceBtn.off {
+  border-color: color-mix(in srgb, #f87171 55%, transparent);
+  background: color-mix(in srgb, #f87171 14%, transparent);
+  color: #f87171;
+}
+.voiceLeave {
+  color: #f87171;
+  margin-left: auto;
+}
+.voiceLeave:hover,
+.voiceLeave:focus-visible {
+  border-color: color-mix(in srgb, #f87171 55%, transparent);
+  background: color-mix(in srgb, #f87171 14%, transparent);
+}
+.voicePeers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+}
+.voicePeers li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.voicePeers strong {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.voiceDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--foreground) 28%, transparent);
+}
+.voiceDot.on {
+  background: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent);
+}
+.voiceTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.voiceWait {
+  color: var(--accent-ink);
+  border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+}
+.voiceAlone {
+  font-size: 13px;
+}
+.voiceErr {
+  margin: 0;
+  color: #f87171;
+  font-size: 13px;
+}
+/* Inside the fullscreen planner's squad chat panel: no card chrome, and the
+   long explanation is hidden so the buttons stay at the top. */
+.fsChatPanel .voicePanel {
+  margin: 0;
+  padding: 10px 14px;
+  row-gap: 10px;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
+.fsChatPanel .voicePanel .voiceNote {
+  display: none;
+}
+.fsChatPanel .voicePanel .voiceJoin {
+  height: 36px;
+}
+.fsChatPanel .voicePanel.compact .chatLive {
+  margin-left: 0;
+}
+.fsChatPanel .voicePanel + .chatPanel {
+  padding: 10px 14px 12px;
+}
+
+/* Info pages (About, Terms & Conditions, Privacy Policy) */
+.legal {
+  max-width: 760px;
+  margin-top: 36px;
+  padding-bottom: 8px;
+}
+.legalMeta {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  margin: 10px 0 22px;
+}
+.legalLead {
+  font-size: 16px;
+  line-height: 1.65;
+  color: var(--foreground);
+  text-wrap: pretty;
+}
+.legal h3 {
+  font: 700 15px/1.35 "Inter", sans-serif;
+  letter-spacing: 0;
+  color: var(--foreground);
+  margin: 28px 0 8px;
+}
+.legal p,
+.legal li {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.7;
+}
+.legal p {
+  text-wrap: pretty;
+}
+.legal p + p {
+  margin-top: 10px;
+}
+.legal ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 7px;
+}
+.legal li {
+  position: relative;
+  padding-left: 18px;
+}
+.legal li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.67em;
+  width: 6px;
+  height: 6px;
+  background: var(--primary);
+  transform: skewX(-12deg);
+}
+.legal strong {
+  display: inline;
+  margin: 0;
+  font: 600 14px/1.5 "Inter", sans-serif;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--foreground);
+}
+.legalActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 30px;
+}
+/* Footer */
+.siteFoot {
+  margin-top: 64px;
+  border-top: 1px solid var(--line);
+  background: var(--card);
+  padding: 44px 0 30px;
+}
+.footGrid {
+  display: grid;
+  grid-template-columns: 1.7fr 1fr 1fr 1fr;
+  gap: 32px;
+}
+.footBrand .brand {
+  font-size: 26px;
+  color: var(--foreground);
+  justify-content: flex-start;
+}
+.footBrand .brand svg {
+  width: 32px;
+  height: 32px;
+  margin-right: 5px;
+  color: var(--accent-ink);
+  transform: skewX(-10deg);
+}
+.footBrand p {
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.65;
+  max-width: 340px;
+  margin-top: 14px;
+  text-wrap: pretty;
+}
+.footCol {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+.footCol h3 {
+  font: 700 11.5px/1 "Inter", sans-serif;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--foreground);
+  margin-bottom: 11px;
+}
+.footCol button {
+  height: auto;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 5px 0;
+  background: none;
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.footCol button:hover,
+.footCol button:focus-visible {
+  color: var(--accent-ink);
+}
+.footBase {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 24px;
+  margin-top: 36px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+@media (max-width: 820px) {
+  .footGrid {
+    grid-template-columns: 1fr 1fr;
+    gap: 28px 20px;
+  }
+  .footBrand {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 600px) {
+  .siteFoot {
+    margin-top: 48px;
+    padding: 34px 0 26px;
+  }
+  .legalLead {
+    font-size: 15px;
+  }
+}

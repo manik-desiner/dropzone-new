@@ -1,0 +1,515 @@
+"use server";
+import { auth } from "@/lib/auth";
+import { headers } from "next/headers";
+import { db } from "@/lib/db";
+import { messages, plays, posts, teamPlanOps, teams, teamMembers } from "@/lib/db/schema";
+import { schema, Work } from "@/lib/work";
+import {
+  applyOps,
+  blankPlan,
+  planOp,
+  type PlanOp,
+  type SquadPlan,
+} from "@/lib/squadPlan";
+import { eq, and, asc, desc } from "drizzle-orm";
+import { randomInt } from "node:crypto";
+import { z } from "zod";
+async function owner() {
+  const session = await auth.api.getSession({ headers: await headers() });
+  if (!session?.user) throw Error("Unauthorized");
+  return session.user.id;
+}
+export async function history() {
+  const userId = await owner();
+  return db
+    .select({ id: plays.id, data: plays.data, updated: plays.updated })
+    .from(plays)
+    .where(eq(plays.userId, userId))
+    .orderBy(desc(plays.updated));
+}
+export async function save(input: Work, id?: string) {
+  const userId = await owner(),
+    data = schema.parse(input);
+  const result = id
+    ? await db
+        .update(plays)
+        .set({ data, updated: new Date() })
+        .where(and(eq(plays.userId, userId), eq(plays.id, z.uuid().parse(id))))
+        .returning({ id: plays.id })
+    : await db
+        .insert(plays)
+        .values({ userId, data })
+        .returning({ id: plays.id });
+  if (!result.length) throw Error("Unavailable");
+  return result[0].id;
+}
+export async function remove(id: string) {
+  const userId = await owner();
+  await db
+    .delete(plays)
+    .where(and(eq(plays.userId, userId), eq(plays.id, z.uuid().parse(id))));
+}
+
+// --- Team Discussion -------------------------------------------------------
+// One shared board: every player can read it; posting needs a signed-in user
+// (guests are asked to log in from the discussion screen).
+export type PostRow = {
+  id: string;
+  name: string;
+  body: string;
+  at: string;
+  mine: boolean;
+};
+
+async function viewer() {
+  const session = await auth.api.getSession({ headers: await headers() });
+  return session?.user ?? null;
+}
+
+export async function listPosts(): Promise<PostRow[]> {
+  const me = await viewer();
+  const rows = await db
+    .select({
+      id: posts.id,
+      userId: posts.userId,
+      name: posts.name,
+      body: posts.body,
+      createdAt: posts.createdAt,
+    })
+    .from(posts)
+    .orderBy(desc(posts.createdAt))
+    .limit(100);
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    body: r.body,
+    at: r.createdAt.toISOString(),
+    mine: !!me && me.id === r.userId,
+  }));
+}
+
+export async function addPost(text: string): Promise<void> {
+  const me = await viewer();
+  if (!me) throw Error("Unauthorized");
+  const body = String(text ?? "").trim();
+  if (!body || body.length > 1000) throw Error("Write a message first (up to 1000 characters).");
+  await db.insert(posts).values({ userId: me.id, name: me.name, body });
+}
+
+export async function removePost(id: string): Promise<void> {
+  const userId = await owner();
+  await db
+    .delete(posts)
+    .where(and(eq(posts.userId, userId), eq(posts.id, z.uuid().parse(id))));
+}
+
+// --- Squad chat (Team Discussion) -------------------------------------------
+// Live chat between the members of the player's team. Polled by the chat
+// panel while Team Discussion is open; actions return {ok:false,error}
+// instead of throwing so the player sees the real reason.
+export type ChatRow = {
+  id: string;
+  name: string;
+  body: string;
+  at: string;
+  mine: boolean;
+};
+// Messages of the player's team chat, oldest first. `null` when the player
+// is not logged in or not in a team (the chat panel stays hidden then).
+export async function listChat(): Promise<ChatRow[] | null> {
+  const me = await viewer();
+  if (!me) return null;
+  const m = await membership(me.id);
+  if (!m) return null;
+  const rows = await db
+    .select({
+      id: messages.id,
+      userId: messages.userId,
+      name: messages.name,
+      body: messages.body,
+      createdAt: messages.createdAt,
+    })
+    .from(messages)
+    .where(eq(messages.teamId, m.teamId))
+    .orderBy(desc(messages.createdAt))
+    .limit(200);
+  return rows.reverse().map((r) => ({
+    id: r.id,
+    name: r.name,
+    body: r.body,
+    at: r.createdAt.toISOString(),
+    mine: r.userId === me.id,
+  }));
+}
+export type ChatResult =
+  | { ok: true; row: ChatRow }
+  | { ok: false; error: string };
+export async function sendChat(text: string): Promise<ChatResult> {
+  const me = await viewer();
+  if (!me) return { ok: false, error: "Log in to chat with your squad." };
+  const m = await membership(me.id);
+  if (!m) return { ok: false, error: "Create or join a squad team first." };
+  const body = String(text ?? "").trim();
+  if (!body) return { ok: false, error: "Write a message first." };
+  if (body.length > 1000)
+    return { ok: false, error: "Keep messages under 1000 characters." };
+  const [r] = await db
+    .insert(messages)
+    .values({ teamId: m.teamId, userId: me.id, name: me.name, body })
+    .returning({ id: messages.id, createdAt: messages.createdAt });
+  return {
+    ok: true,
+    row: {
+      id: r.id,
+      name: me.name,
+      body,
+      at: r.createdAt.toISOString(),
+      mine: true,
+    },
+  };
+}
+export async function removeChat(
+  id: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const me = await viewer();
+  if (!me) return { ok: false, error: "Log in first." };
+  const m = await membership(me.id);
+  if (!m) return { ok: false, error: "You are not in a team." };
+  let mid: string;
+  try {
+    mid = z.uuid().parse(id);
+  } catch {
+    return { ok: false, error: "That message no longer exists." };
+  }
+  await db
+    .delete(messages)
+    .where(
+      and(
+        eq(messages.id, mid),
+        eq(messages.userId, me.id),
+        eq(messages.teamId, m.teamId),
+      ),
+    );
+  return { ok: true };
+}
+
+// --- Shared squad planner ----------------------------------------------------
+// The Map Planner opened from a team's "Start planning" is one map for the
+// whole squad: every member can edit it and every change shows up on the
+// others' planners within a second or two. Each edit is a small operation
+// appended to the team's ordered log (`teamPlanOps`); the planners poll
+// `getSquadPlan` and push their own changes with `pushSquadOps`. Actions
+// return {ok:false,error} instead of throwing so the player sees the reason.
+export type SquadPlanLast = { name: string; at: string; mine: boolean };
+export type SquadPlanSync =
+  | {
+      ok: true;
+      // Highest log position included in this answer (pass back as `since`).
+      seq: number;
+      // The whole shared plan when anything changed after `since`; null when
+      // the caller is already up to date (or the log is still empty).
+      plan: SquadPlan | null;
+      // opIds of the batches added after `since` (lets the sender drop its
+      // optimistic copies of them).
+      acks: string[];
+      last: SquadPlanLast | null;
+    }
+  | { ok: false; error: string };
+
+export async function getSquadPlan(since: number): Promise<SquadPlanSync> {
+  const me = await viewer();
+  if (!me) return { ok: false, error: "Log in to plan with your squad." };
+  const m = await membership(me.id);
+  if (!m) return { ok: false, error: "Create or join a squad team first." };
+  const from = Number.isFinite(since) ? Math.max(0, Math.floor(since)) : 0;
+  const rows = await db
+    .select({
+      seq: teamPlanOps.seq,
+      opId: teamPlanOps.opId,
+      userId: teamPlanOps.userId,
+      name: teamPlanOps.name,
+      ops: teamPlanOps.ops,
+      createdAt: teamPlanOps.createdAt,
+    })
+    .from(teamPlanOps)
+    .where(eq(teamPlanOps.teamId, m.teamId))
+    .orderBy(asc(teamPlanOps.seq));
+  const tail = rows[rows.length - 1];
+  const fresh = rows.some((r) => r.seq > from);
+  let plan: SquadPlan | null = null;
+  if (fresh) {
+    plan = blankPlan();
+    for (const r of rows) plan = applyOps(plan, r.ops);
+  }
+  return {
+    ok: true,
+    seq: tail ? tail.seq : 0,
+    plan,
+    acks: rows.filter((r) => r.seq > from).map((r) => r.opId),
+    last: tail
+      ? {
+          name: tail.name,
+          at: tail.createdAt.toISOString(),
+          mine: tail.userId === me.id,
+        }
+      : null,
+  };
+}
+
+export async function pushSquadOps(
+  opId: string,
+  ops: PlanOp[],
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const me = await viewer();
+  if (!me) return { ok: false, error: "Log in to plan with your squad." };
+  const m = await membership(me.id);
+  if (!m) return { ok: false, error: "You are not in a squad team." };
+  const id = String(opId ?? "");
+  if (!/^[A-Za-z0-9_-]{8,48}$/.test(id))
+    return { ok: false, error: "Could not sync that change." };
+  let parsed: PlanOp[];
+  try {
+    if (!Array.isArray(ops) || !ops.length || ops.length > 300)
+      throw new Error("bad batch");
+    parsed = z.array(planOp).parse(ops);
+  } catch {
+    return { ok: false, error: "Could not sync that change." };
+  }
+  try {
+    await db
+      .insert(teamPlanOps)
+      .values({
+        teamId: m.teamId,
+        opId: id,
+        userId: me.id,
+        name: me.name,
+        ops: parsed,
+      })
+      // A retried batch keeps its opId: store it only once.
+      .onConflictDoNothing({ target: teamPlanOps.opId });
+  } catch {
+    return {
+      ok: false,
+      error: "Could not sync that change. Check your connection and try again.",
+    };
+  }
+  return { ok: true };
+}
+
+// --- Squad teams (Team Discussion) ------------------------------------------
+// A player creates a team (becomes its leader) and gets a short code to share;
+// teammates join with that code. One team per player. The leader can hand
+// leadership to another member. Actions return {ok:false,error} instead of
+// throwing so the player sees the real reason in production builds.
+export type TeamMember = {
+  id: string;
+  name: string;
+  isLeader: boolean;
+  me: boolean;
+};
+export type TeamRow = {
+  id: string;
+  code: string;
+  isLeader: boolean;
+  members: TeamMember[];
+};
+export type TeamResult =
+  | { ok: true; team: TeamRow | null }
+  | { ok: false; error: string };
+
+// Unambiguous characters only (no 0/O, 1/I/L).
+const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const CODE_LENGTH = 6;
+
+function teamCode() {
+  let out = "";
+  for (let i = 0; i < CODE_LENGTH; i++)
+    out += CODE_CHARS[randomInt(CODE_CHARS.length)];
+  return out;
+}
+function cleanCode(raw: unknown) {
+  return String(raw ?? "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 12);
+}
+
+// The team a player belongs to (stale rows cleaned up).
+async function membership(userId: string) {
+  const mine = await db
+    .select({ teamId: teamMembers.teamId })
+    .from(teamMembers)
+    .where(eq(teamMembers.userId, userId))
+    .limit(1);
+  if (!mine.length) return null;
+  const teamId = mine[0].teamId;
+  const t = await db
+    .select({ code: teams.code, leaderId: teams.leaderId })
+    .from(teams)
+    .where(eq(teams.id, teamId))
+    .limit(1);
+  if (!t.length) {
+    await db.delete(teamMembers).where(eq(teamMembers.teamId, teamId));
+    return null;
+  }
+  return { teamId, code: t[0].code, leaderId: t[0].leaderId };
+}
+
+async function teamFor(userId: string): Promise<TeamRow | null> {
+  const m = await membership(userId);
+  if (!m) return null;
+  const rows = await db
+    .select({
+      userId: teamMembers.userId,
+      name: teamMembers.name,
+      joinedAt: teamMembers.joinedAt,
+    })
+    .from(teamMembers)
+    .where(eq(teamMembers.teamId, m.teamId))
+    .orderBy(asc(teamMembers.joinedAt), asc(teamMembers.id));
+  return {
+    id: m.teamId,
+    code: m.code,
+    isLeader: m.leaderId === userId,
+    members: rows.map((r) => ({
+      id: r.userId,
+      name: r.name,
+      isLeader: r.userId === m.leaderId,
+      me: r.userId === userId,
+    })),
+  };
+}
+
+export async function getTeam(): Promise<TeamRow | null> {
+  const me = await viewer();
+  return me ? teamFor(me.id) : null;
+}
+
+// "Invite teammates": creates a team led by the player and returns its code.
+export async function createTeam(): Promise<TeamResult> {
+  const me = await viewer();
+  if (!me) return { ok: false, error: "Log in first to create a team." };
+  const existing = await teamFor(me.id);
+  if (existing) return { ok: true, team: existing };
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const code = teamCode();
+    try {
+      await db.transaction(async (tx) => {
+        const [t] = await tx
+          .insert(teams)
+          .values({ code, leaderId: me.id })
+          .returning({ id: teams.id });
+        await tx
+          .insert(teamMembers)
+          .values({ teamId: t.id, userId: me.id, name: me.name });
+      });
+    } catch (e) {
+      // Code already taken (or the player joined elsewhere at the same
+      // moment): try another code; if they are in a team, return it below.
+      const err = e as { code?: string; cause?: { code?: string } };
+      if ((err.code ?? err.cause?.code) !== "23505") throw e;
+    }
+    const team = await teamFor(me.id);
+    if (team) return { ok: true, team };
+  }
+  return {
+    ok: false,
+    error: "Could not create a team right now. Please try again.",
+  };
+}
+
+export async function joinTeam(raw: string): Promise<TeamResult> {
+  const me = await viewer();
+  if (!me) return { ok: false, error: "Log in first to join a team." };
+  const code = cleanCode(raw);
+  if (code.length !== CODE_LENGTH)
+    return {
+      ok: false,
+      error: `Enter the ${CODE_LENGTH}-character team code your teammate shared.`,
+    };
+  const t = await db
+    .select({ id: teams.id, code: teams.code })
+    .from(teams)
+    .where(eq(teams.code, code))
+    .limit(1);
+  if (!t.length)
+    return {
+      ok: false,
+      error: "No team uses that code. Check the code with your teammate.",
+    };
+  const existing = await teamFor(me.id);
+  if (existing) {
+    if (existing.code === t[0].code) return { ok: true, team: existing };
+    return {
+      ok: false,
+      error: "You are already in a team. Leave it first to join another.",
+    };
+  }
+  try {
+    await db
+      .insert(teamMembers)
+      .values({ teamId: t[0].id, userId: me.id, name: me.name });
+  } catch (e) {
+    const err = e as { code?: string; cause?: { code?: string } };
+    if ((err.code ?? err.cause?.code) !== "23505") throw e;
+  }
+  const joined = await teamFor(me.id);
+  if (!joined)
+    return { ok: false, error: "Could not join that team. Please try again." };
+  return { ok: true, team: joined };
+}
+
+// A member leaves. The leader has to hand over leadership or disband instead.
+export async function leaveTeam(): Promise<TeamResult> {
+  const me = await viewer();
+  if (!me) return { ok: false, error: "Log in first." };
+  const m = await membership(me.id);
+  if (!m) return { ok: true, team: null };
+  if (m.leaderId === me.id)
+    return {
+      ok: false,
+      error:
+        "You are the team leader. Make another player leader first, or disband the team.",
+    };
+  await db.delete(teamMembers).where(eq(teamMembers.userId, me.id));
+  return { ok: true, team: null };
+}
+
+// The leader disbands the team: every member is removed.
+export async function disbandTeam(): Promise<TeamResult> {
+  const me = await viewer();
+  if (!me) return { ok: false, error: "Log in first." };
+  const m = await membership(me.id);
+  if (!m) return { ok: true, team: null };
+  if (m.leaderId !== me.id)
+    return { ok: false, error: "Only the team leader can disband the team." };
+  await db.delete(teamMembers).where(eq(teamMembers.teamId, m.teamId));
+  await db.delete(teams).where(eq(teams.id, m.teamId));
+  return { ok: true, team: null };
+}
+
+// The leader hands leadership to another player of the same team.
+export async function makeLeader(memberId: string): Promise<TeamResult> {
+  const me = await viewer();
+  if (!me) return { ok: false, error: "Log in first." };
+  const m = await membership(me.id);
+  if (!m) return { ok: false, error: "You are not in a team." };
+  if (m.leaderId !== me.id)
+    return { ok: false, error: "Only the team leader can pass on leadership." };
+  if (typeof memberId !== "string" || !memberId || memberId === me.id)
+    return { ok: false, error: "Pick another player on your team." };
+  const target = await db
+    .select({ userId: teamMembers.userId })
+    .from(teamMembers)
+    .where(
+      and(eq(teamMembers.teamId, m.teamId), eq(teamMembers.userId, memberId)),
+    )
+    .limit(1);
+  if (!target.length)
+    return { ok: false, error: "That player is not on your team." };
+  await db
+    .update(teams)
+    .set({ leaderId: memberId })
+    .where(eq(teams.id, m.teamId));
+  return { ok: true, team: await teamFor(me.id) };
+}
