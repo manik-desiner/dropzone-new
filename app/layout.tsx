@@ -3,6 +3,7 @@ import "@fontsource/inter/400.css";
 import "@fontsource/inter/600.css";
 import "leaflet/dist/leaflet.css";
 import "./globals.css";
+import { Analytics } from "@vercel/analytics/next";
 export const metadata = {
   title: "Dropzone | PUBG Mobile & BGMI Training Hub",
   description:
@@ -47,6 +48,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       <body className="font-sans antialiased">
         <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
         {children}
+        <Analytics />
       </body>
     </html>
   );
