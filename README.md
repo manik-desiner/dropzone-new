@@ -2,7 +2,7 @@
 
 PUBGM / BGMI training hub built with Next.js 16, Better Auth, Drizzle ORM and PostgreSQL.
 It includes a Map Planner (Erangel, Miramar, Rondo, Sanhok, Vikendi) with drawing tools,
-nested zone circles, knowledge markers and PNG export.
+nested zone circles, knowledge markers and PNG export. All the best players
 
 ## Run locally
 
