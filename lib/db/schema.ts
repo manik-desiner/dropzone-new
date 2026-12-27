@@ -81,6 +81,9 @@ export const teamMembers = pgTable("teamMembers", {
   userId: text("userId").notNull().unique(),
   // Player's display name when they joined the team.
   name: text("name").notNull(),
+  // Non-leader members tap Ready on Team Discussion; the leader can start
+  // planning once every other member is ready.
+  ready: boolean("ready").notNull().default(false),
   joinedAt: timestamp("joinedAt", { withTimezone: true }).defaultNow().notNull(),
 });
 // Squad chat (Team Discussion): live messages between the members of one

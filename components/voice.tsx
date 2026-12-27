@@ -17,6 +17,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { getTeam } from "@/app/actions";
+import { setMicrophoneMuted, setSpeakerMuted } from "@/lib/voice-media";
 
 // Squad voice: live audio between the members of the player's team, like a
 // small Discord voice channel. Each browser captures the microphone and opens
@@ -60,6 +61,9 @@ const RTC_CONFIG: RTCConfiguration = {
     },
   ],
 };
+
+const AUDIO_BLOCKED =
+  "Your browser blocked incoming voice audio. Tap Speaker off and on again to allow sound.";
 
 type PeerConn = {
   pc: RTCPeerConnection;
@@ -198,7 +202,7 @@ export function VoiceProvider({
     const audio = document.createElement("audio");
     audio.autoplay = true;
     audio.setAttribute("playsinline", "");
-    audio.muted = deafenedRef.current;
+    setSpeakerMuted(audio, deafenedRef.current);
     audio.style.display = "none";
     audio.dataset.voicePeer = pid;
     document.body.appendChild(audio);
@@ -217,11 +221,13 @@ export function VoiceProvider({
     };
     pc.ontrack = (e) => {
       const stream = e.streams[0] ?? new MediaStream([e.track]);
-      if (audio.srcObject !== stream) {
-        audio.srcObject = stream;
-        audio.muted = deafenedRef.current;
-        void audio.play().catch(() => {});
-      }
+      if (audio.srcObject !== stream) audio.srcObject = stream;
+      // Re-apply the current speaker choice: a teammate's audio may arrive
+      // after the listener already switched their speaker off (or back on).
+      setSpeakerMuted(audio, deafenedRef.current);
+      void audio.play().catch(() => {
+        if (!deafenedRef.current) setError(AUDIO_BLOCKED);
+      });
     };
     pc.onconnectionstatechange = () => {
       if (conns.current.get(pid) !== conn) return;
@@ -260,7 +266,13 @@ export function VoiceProvider({
       const pid = ev.from;
       if (ev.kind === "joined") {
         if (!peersRef.current.has(pid))
-          addBuddy(pid, "connecting", String(ev.data?.name ?? "Teammate"));
+          addBuddy(
+            pid,
+            "connecting",
+            String(ev.data?.name ?? "Teammate"),
+            !!ev.data?.muted,
+            !!ev.data?.deafened,
+          );
         return;
       }
       if (ev.kind === "left") {
@@ -442,21 +454,43 @@ export function VoiceProvider({
           setError("Join a squad first to use squad voice.");
           return;
         }
+        // The mic / speaker choices made before joining decide how the call
+        // starts. A player can join with their mic already off, for example.
+        const startMuted = mutedRef.current;
+        const startDeafened = deafenedRef.current;
         const peer = randomId();
-        const res = await signal({ action: "join", team: team.id, peer });
+        const res = await signal({
+          action: "join",
+          team: team.id,
+          peer,
+          muted: startMuted,
+          deafened: startDeafened,
+        });
         if (!res.ok) {
           stop();
           setPhase("idle");
           setError(res.error || "Could not join squad voice.");
           return;
         }
+        // A toggle may have been tapped while the join request was in flight,
+        // so apply the latest choice to the real microphone before building
+        // the peer connections and tell the squad if the call's start state
+        // needs correcting.
+        const nowMuted = mutedRef.current;
+        const nowDeafened = deafenedRef.current;
         const run = ++runRef.current;
         session.current = { team: team.id, peer, stream };
         cursor.current = Number(res.cursor) || 0;
-        mutedRef.current = false;
-        deafenedRef.current = false;
-        setMuted(false);
-        setDeafened(false);
+        setMicrophoneMuted(stream, nowMuted);
+        if (nowMuted !== startMuted || nowDeafened !== startDeafened) {
+          void signal({
+            action: "state",
+            team: team.id,
+            peer,
+            muted: nowMuted,
+            deafened: nowDeafened,
+          }).catch(() => {});
+        }
         peersRef.current.clear();
         for (const pid of [...conns.current.keys()]) closeConn(pid);
         const others = (res.peers ?? []) as {
@@ -504,15 +538,17 @@ export function VoiceProvider({
     stopLocal();
   }, [stopLocal]);
 
+  // Mic / speaker toggles work before joining too: they set how the call will
+  // start. During a call they also change the live microphone and audio.
   const toggleMute = useCallback(() => {
-    const s = session.current;
-    if (!s) return;
     const next = !mutedRef.current;
     mutedRef.current = next;
     setMuted(next);
-    s.stream.getAudioTracks().forEach((t) => {
-      t.enabled = !next;
-    });
+    const s = session.current;
+    if (!s) return;
+    // Every connection sends this same local audio track, so disabling it
+    // stops outgoing voice to the whole squad; re-enabling restores it.
+    setMicrophoneMuted(s.stream, next);
     void signal({
       action: "state",
       team: s.team,
@@ -523,12 +559,25 @@ export function VoiceProvider({
   }, []);
 
   const toggleDeafen = useCallback(() => {
-    const s = session.current;
-    if (!s) return;
     const next = !deafenedRef.current;
     deafenedRef.current = next;
     setDeafened(next);
-    for (const c of conns.current.values()) c.audio.muted = next;
+    if (next) setError((prev) => (prev === AUDIO_BLOCKED ? "" : prev));
+    const s = session.current;
+    if (!s) return;
+    for (const c of conns.current.values()) {
+      setSpeakerMuted(c.audio, next);
+      // Turning the speaker back on is a user tap, so the browser should let
+      // playback resume even if autoplay had left the element paused.
+      if (!next && c.audio.srcObject) {
+        void c.audio
+          .play()
+          .then(() => {
+            setError((prev) => (prev === AUDIO_BLOCKED ? "" : prev));
+          })
+          .catch(() => setError(AUDIO_BLOCKED));
+      }
+    }
     void signal({
       action: "state",
       team: s.team,
@@ -649,7 +698,8 @@ export function useVoice(): Ctx {
 export function VoiceBar({ compact }: { compact?: boolean }) {
   const v = useVoice();
   if (!v.inTeam) return null;
-  const live = v.status !== "idle";
+  const joining = v.status === "joining";
+  const live = v.status === "live";
   const count = live ? 1 + v.buddies.length : 0;
   return (
     <div
@@ -660,77 +710,114 @@ export function VoiceBar({ compact }: { compact?: boolean }) {
       <div className="discussHead">
         <p className="toolHead">
           <AudioLines size={16} /> Squad voice
-          {live && (
+          {v.status !== "idle" && (
             <span
               className="chatLive"
-              title="You are in your squad's voice channel"
+              title={
+                live
+                  ? "You are in your squad's voice channel"
+                  : "Connecting to your squad's voice channel"
+              }
             >
-              <i aria-hidden="true" /> {v.status === "live" ? "Live" : "Connecting…"}
+              <i aria-hidden="true" /> {live ? "Live" : "Connecting…"}
             </span>
           )}
         </p>
-        {live && (
-          <span className="teamCount">
-            {count} in voice
-          </span>
+        {live && <span className="teamCount">{count} in voice</span>}
+      </div>
+
+      {!live && (
+        <p className="planNote voiceNote">
+          {joining
+            ? "Connecting to your squad's voice channel…"
+            : "Choose whether your mic and speaker start on or off, then join your squad's voice channel."}
+        </p>
+      )}
+
+      {/* Always visible: Mic and Speaker each show On / Off, before and
+          during a call. Before joining they set how the call will start. */}
+      <div className="voiceBar">
+        <div className="voiceCtl" role="group" aria-label="Mic and speaker">
+          <button
+            type="button"
+            className={"voiceBtn " + (v.muted ? "off" : "on")}
+            aria-pressed={!v.muted}
+            aria-label={`Microphone ${v.muted ? "off" : "on"}`}
+            title={
+              v.muted
+                ? "Microphone is off — tap to turn it on"
+                : "Microphone is on — tap to turn it off"
+            }
+            onClick={v.toggleMute}
+          >
+            {v.muted ? <MicOff size={17} /> : <Mic size={17} />}
+            <span className="voiceBtnLabel">Mic</span>
+            <span className="voiceState">{v.muted ? "Off" : "On"}</span>
+          </button>
+          <button
+            type="button"
+            className={"voiceBtn " + (v.deafened ? "off" : "on")}
+            aria-pressed={!v.deafened}
+            aria-label={`Speaker ${v.deafened ? "off" : "on"}`}
+            title={
+              v.deafened
+                ? "Speaker is off — tap to hear your squad"
+                : "Speaker is on — tap to silence your squad"
+            }
+            onClick={v.toggleDeafen}
+          >
+            {v.deafened ? <VolumeX size={17} /> : <Volume2 size={17} />}
+            <span className="voiceBtnLabel">Speaker</span>
+            <span className="voiceState">{v.deafened ? "Off" : "On"}</span>
+          </button>
+        </div>
+        {live ? (
+          <button
+            type="button"
+            className="voiceLeave"
+            aria-label="Leave voice"
+            title="Leave voice"
+            onClick={v.leave}
+          >
+            <PhoneOff size={16} />
+            <span>Leave</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="primary voiceJoin"
+            onClick={v.join}
+            disabled={joining}
+          >
+            <Mic size={17} />
+            <span>{joining ? "Joining…" : "Join voice"}</span>
+          </button>
         )}
       </div>
 
-      {!live ? (
-        <>
-          <p className="planNote voiceNote">
-            Talk with your squad live. Tap Join voice and allow your
-            microphone — everyone in the squad who joins hears you.
-          </p>
-          <button type="button" className="primary voiceJoin" onClick={v.join}>
-            <Mic size={17} /> Join voice
-          </button>
-        </>
-      ) : (
-        <>
-          <div className="voiceCtl">
-            <button
-              type="button"
-              className={"voiceBtn" + (v.muted ? " off" : "")}
-              aria-pressed={v.muted}
-              aria-label={v.muted ? "Unmute microphone" : "Mute microphone"}
-              title={
-                v.muted
-                  ? "Microphone is off — tap to unmute"
-                  : "Microphone is on — tap to mute"
-              }
-              onClick={v.toggleMute}
-            >
-              {v.muted ? <MicOff size={18} /> : <Mic size={18} />}
-              <span>{v.muted ? "Mic off" : "Mic on"}</span>
-            </button>
-            <button
-              type="button"
-              className={"voiceBtn" + (v.deafened ? " off" : "")}
-              aria-pressed={v.deafened}
-              aria-label={v.deafened ? "Unmute speakers" : "Mute speakers"}
-              title={
-                v.deafened
-                  ? "Speakers are off — tap to hear your squad"
-                  : "Speakers are on — tap to stop hearing your squad"
-              }
-              onClick={v.toggleDeafen}
-            >
-              {v.deafened ? <VolumeX size={18} /> : <Volume2 size={18} />}
-              <span>{v.deafened ? "Sound off" : "Sound on"}</span>
-            </button>
-            <button
-              type="button"
-              className="voiceLeave"
-              aria-label="Leave voice"
-              title="Leave voice"
-              onClick={v.leave}
-            >
-              <PhoneOff size={16} />
-              <span>Leave</span>
-            </button>
-          </div>
+      {live && (
+        <div
+          className="voiceLiveState"
+          role="status"
+          aria-label="In-call voice status"
+        >
+          <span className={v.muted ? "off" : "on"}>
+            {v.muted ? <MicOff size={13} /> : <Mic size={13} />}
+            {v.muted
+              ? "Mic muted — squad can't hear you"
+              : "Mic live — squad can hear you"}
+          </span>
+          <span className={v.deafened ? "off" : "on"}>
+            {v.deafened ? <VolumeX size={13} /> : <Volume2 size={13} />}
+            {v.deafened
+              ? "Speaker off — you can't hear your squad"
+              : "Speaker on — you can hear your squad"}
+          </span>
+        </div>
+      )}
 
+      {live && (
+        <>
           <ul className="voicePeers" aria-label="Players in voice">
             <li>
               <span className="voiceDot on" aria-hidden="true" />
@@ -742,7 +829,7 @@ export function VoiceBar({ compact }: { compact?: boolean }) {
               )}
               {v.deafened && (
                 <span className="voiceTag">
-                  <VolumeX size={12} /> sound off
+                  <VolumeX size={12} /> speaker off
                 </span>
               )}
             </li>
@@ -766,13 +853,13 @@ export function VoiceBar({ compact }: { compact?: boolean }) {
                 )}
                 {b.deafened && (
                   <span className="voiceTag">
-                    <VolumeX size={12} /> sound off
+                    <VolumeX size={12} /> speaker off
                   </span>
                 )}
               </li>
             ))}
           </ul>
-          {live && v.buddies.length === 0 && (
+          {v.buddies.length === 0 && (
             <p className="planNote voiceNote voiceAlone">
               You are the only one in voice right now. Your squad will appear
               here as they join.

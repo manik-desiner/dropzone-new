@@ -1746,6 +1746,45 @@ select {
 .squadSync.err .chatLive {
   display: none;
 }
+/* Shared squad planner: members follow the leader's map in view-only mode. */
+.readOnlyBanner,
+.readOnlyPanel {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--primary) 45%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+  color: var(--foreground);
+}
+.readOnlyIcon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--primary) 20%, transparent);
+  color: var(--accent-ink);
+}
+.readOnlyBanner > span:last-child,
+.readOnlyPanel > span:last-child {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.readOnlyBanner strong,
+.readOnlyPanel strong {
+  font-size: 14px;
+  line-height: 1.35;
+}
+.readOnlyBanner > span:last-child > span,
+.readOnlyPanel > span:last-child > span {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}
 .chatEmpty {
   margin: 10px 0 0;
 }
@@ -2166,11 +2205,61 @@ select {
 .squadToggle[aria-expanded="true"] svg {
   transform: rotate(180deg);
 }
-/* 'Start planning' under the member list once the squad is formed. */
-.teamStart {
+/* 'Start planning' (leader) / 'Ready' (members) under the squad list. */
+.teamStart,
+.teamReadyBtn {
   width: 100%;
   justify-content: center;
   margin-top: 12px;
+}
+.teamStart:disabled,
+.teamStart:disabled:hover {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.teamReadyBtn {
+  border: 1px solid var(--primary);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+.teamReadyBtn:hover,
+.teamReadyBtn:focus-visible {
+  border-color: var(--accent-ink);
+  background: color-mix(in srgb, var(--primary) 20%, transparent);
+  color: var(--accent-ink);
+}
+.teamReadyBtn.isReady,
+.teamReadyBtn.isReady:hover,
+.teamReadyBtn.isReady:focus-visible {
+  border-color: #16a34a;
+  background: #16a34a;
+  color: #fff;
+}
+.teamReadyHint {
+  margin: 8px 0 0;
+  text-align: center;
+}
+.teamReadyHint.isReady {
+  color: var(--foreground);
+}
+.teamViewBtn {
+  width: 100%;
+  justify-content: center;
+  margin-top: 8px;
+}
+/* Right tick beside every member who has tapped Ready. */
+.teamReadyMark {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 23px;
+  height: 23px;
+  border-radius: 999px;
+  background: #16a34a;
+  color: #fff;
+  box-shadow: 0 0 0 3px color-mix(in srgb, #16a34a 20%, transparent);
 }
 /* Login dialog: Log in / Create account switch. */
 .authTabs {
@@ -2626,54 +2715,141 @@ aside .themePick {
 .voicePanel.compact .voiceNote {
   font-size: 13px;
 }
-.voiceJoin {
+.voiceBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
+}
+.voiceCtl {
+  flex: 1 1 250px;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.voiceJoin,
+.voiceLeave {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  height: 42px;
-  padding-inline: 18px;
-  justify-self: start;
+  gap: 7px;
+  height: 44px;
+  padding-inline: 15px;
+  border-radius: 10px;
+  white-space: nowrap;
 }
-.voiceCtl {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+.voiceJoin:disabled,
+.voiceJoin:disabled:hover {
+  background: var(--primary);
+  color: var(--on-primary);
 }
 .voiceBtn,
 .voiceLeave {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 40px;
-  padding-inline: 12px;
-  border-radius: 9px;
   border: 1px solid var(--line);
   background: color-mix(in srgb, var(--background) 60%, transparent);
   color: var(--foreground);
   font-size: 13px;
   font-weight: 600;
 }
+.voiceBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 44px;
+  padding: 0 8px 0 10px;
+  border-radius: 10px;
+}
+.voiceBtn svg {
+  flex: none;
+}
+.voiceBtnLabel {
+  white-space: nowrap;
+}
+.voiceState {
+  flex: none;
+  margin-left: auto;
+  min-width: 36px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #15803d;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  line-height: 1.45;
+  text-align: center;
+  text-transform: uppercase;
+}
 .voiceBtn:hover,
-.voiceBtn:focus-visible,
-.voiceLeave:hover,
-.voiceLeave:focus-visible {
+.voiceBtn:focus-visible {
   border-color: color-mix(in srgb, var(--foreground) 32%, transparent);
+  color: var(--foreground);
 }
 .voiceBtn.off {
   border-color: color-mix(in srgb, #f87171 55%, transparent);
-  background: color-mix(in srgb, #f87171 14%, transparent);
+  background: color-mix(in srgb, #f87171 12%, transparent);
   color: #f87171;
+}
+.voiceBtn.off:hover,
+.voiceBtn.off:focus-visible {
+  border-color: color-mix(in srgb, #f87171 75%, transparent);
+  color: #f87171;
+}
+.voiceBtn.off .voiceState {
+  background: #dc2626;
 }
 .voiceLeave {
   color: #f87171;
-  margin-left: auto;
+  margin-left: 0;
 }
 .voiceLeave:hover,
 .voiceLeave:focus-visible {
   border-color: color-mix(in srgb, #f87171 55%, transparent);
   background: color-mix(in srgb, #f87171 14%, transparent);
+  color: #f87171;
+}
+@media (max-width: 350px) {
+  .voiceCtl {
+    grid-template-columns: 1fr;
+  }
+}
+/* Live confirmation under the buttons: exactly what the squad can hear and
+   what you can hear, updated the moment either toggle changes. */
+.voiceLiveState {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.voiceLiveState span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--background) 50%, transparent);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+.voiceLiveState svg {
+  flex: none;
+}
+.voiceLiveState span.on {
+  border-color: color-mix(in srgb, #15803d 48%, transparent);
+  background: color-mix(in srgb, #15803d 10%, transparent);
+}
+.voiceLiveState span.on svg {
+  color: #16a34a;
+}
+.voiceLiveState span.off {
+  border-color: color-mix(in srgb, #f87171 48%, transparent);
+  background: color-mix(in srgb, #f87171 10%, transparent);
+  color: #f87171;
 }
 .voicePeers {
   list-style: none;
@@ -2745,7 +2921,7 @@ aside .themePick {
   display: none;
 }
 .fsChatPanel .voicePanel .voiceJoin {
-  height: 36px;
+  height: 40px;
 }
 .fsChatPanel .voicePanel.compact .chatLive {
   margin-left: 0;

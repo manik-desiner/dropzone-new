@@ -80,6 +80,7 @@ export default function Planner({
   onSpotPick,
   zoom,
   full,
+  readOnly,
   pick,
   draw,
   create,
@@ -117,6 +118,9 @@ export default function Planner({
   // True while the map is shown fullscreen: two-finger pinch then zooms the
   // map itself instead of being blocked.
   full?: boolean;
+  // View-only mode: tapping/dragging may pan a zoomed fullscreen map, but no
+  // drawing, erasing, zone dragging or marker picking is allowed.
+  readOnly?: boolean;
   pick: (p: Point) => void;
   draw: (pts: Point[]) => void;
   create: (tool: string, pts: Point[]) => void;
@@ -147,6 +151,7 @@ export default function Planner({
     onSpotPick: (_id: string) => {},
     zoom: (_f: number) => {},
     full: false,
+    readOnly: false,
   });
   live.current = {
     tool,
@@ -162,6 +167,7 @@ export default function Planner({
     onSpotPick: onSpotPick ?? live.current.onSpotPick,
     zoom: live.current.zoom,
     full: !!full,
+    readOnly: !!readOnly,
   };
   // True while the fullscreen view is zoomed in above the fitted view; the
   // map can then be moved by dragging (except with drag-drawing tools).
@@ -296,6 +302,7 @@ export default function Planner({
         return;
       }
       if (Date.now() - pinchEndAt.current < 400) return;
+      if (live.current.readOnly) return;
       if (inside(e.latlng)) live.current.pick(at(e));
     });
 
@@ -354,7 +361,9 @@ export default function Planner({
       [b[0], a[1]],
     ];
     const start = (e: PointerEvent) => {
-      const t = live.current.tool;
+      // In view-only mode every press behaves like the Pan tool: at the
+      // fitted zoom it does nothing, and zoomed in it only moves the view.
+      const t = live.current.readOnly ? "pan" : live.current.tool;
       if (e.pointerType === "mouse" && e.button !== 0) return;
       if (pen !== null) return;
       // Zone tool: a press on a circle's outline starts dragging that circle

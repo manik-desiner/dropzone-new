@@ -195,11 +195,12 @@ export async function removeChat(
 
 // --- Shared squad planner ----------------------------------------------------
 // The Map Planner opened from a team's "Start planning" is one map for the
-// whole squad: every member can edit it and every change shows up on the
-// others' planners within a second or two. Each edit is a small operation
-// appended to the team's ordered log (`teamPlanOps`); the planners poll
-// `getSquadPlan` and push their own changes with `pushSquadOps`. Actions
-// return {ok:false,error} instead of throwing so the player sees the reason.
+// whole squad: only the team leader can edit it, and every change shows up on
+// the other members' view-only planners within a second or two. Each edit is
+// a small operation appended to the team's ordered log (`teamPlanOps`); the
+// planners poll `getSquadPlan` and the leader pushes changes with
+// `pushSquadOps`. Actions return {ok:false,error} instead of throwing so the
+// player sees the reason.
 export type SquadPlanLast = { name: string; at: string; mine: boolean };
 export type SquadPlanSync =
   | {
@@ -264,6 +265,11 @@ export async function pushSquadOps(
   if (!me) return { ok: false, error: "Log in to plan with your squad." };
   const m = await membership(me.id);
   if (!m) return { ok: false, error: "You are not in a squad team." };
+  if (m.leaderId !== me.id)
+    return {
+      ok: false,
+      error: "Only the team leader can edit the squad map.",
+    };
   const id = String(opId ?? "");
   if (!/^[A-Za-z0-9_-]{8,48}$/.test(id))
     return { ok: false, error: "Could not sync that change." };
@@ -306,6 +312,7 @@ export type TeamMember = {
   name: string;
   isLeader: boolean;
   me: boolean;
+  ready: boolean;
 };
 export type TeamRow = {
   id: string;
@@ -362,6 +369,7 @@ async function teamFor(userId: string): Promise<TeamRow | null> {
     .select({
       userId: teamMembers.userId,
       name: teamMembers.name,
+      ready: teamMembers.ready,
       joinedAt: teamMembers.joinedAt,
     })
     .from(teamMembers)
@@ -376,6 +384,7 @@ async function teamFor(userId: string): Promise<TeamRow | null> {
       name: r.name,
       isLeader: r.userId === m.leaderId,
       me: r.userId === userId,
+      ready: r.ready,
     })),
   };
 }
@@ -383,6 +392,52 @@ async function teamFor(userId: string): Promise<TeamRow | null> {
 export async function getTeam(): Promise<TeamRow | null> {
   const me = await viewer();
   return me ? teamFor(me.id) : null;
+}
+
+// Non-leader members mark themselves ready (or not) while waiting for the
+// leader to start the squad planner. The leader's own row is never counted.
+export async function setTeamReady(ready: boolean): Promise<TeamResult> {
+  const me = await viewer();
+  if (!me) return { ok: false, error: "Log in first to mark yourself ready." };
+  const m = await membership(me.id);
+  if (!m) return { ok: false, error: "Join a team first to get ready." };
+  if (m.leaderId === me.id)
+    return {
+      ok: false,
+      error: "You are the team leader. Start planning once everyone else is ready.",
+    };
+  await db
+    .update(teamMembers)
+    .set({ ready: ready === true })
+    .where(
+      and(eq(teamMembers.teamId, m.teamId), eq(teamMembers.userId, me.id)),
+    );
+  return { ok: true, team: await teamFor(me.id) };
+}
+
+// The leader starts planning only after every other member has tapped Ready.
+// Re-checked here so a teammate joining (or un-readying) at the last moment
+// cannot be skipped by the button's client-side state.
+export async function startTeamPlanning(): Promise<TeamResult> {
+  const me = await viewer();
+  if (!me) return { ok: false, error: "Log in first to start planning." };
+  const m = await membership(me.id);
+  if (!m) return { ok: false, error: "Create or join a team first." };
+  if (m.leaderId !== me.id)
+    return { ok: false, error: "Only the team leader can start planning." };
+  const rows = await db
+    .select({ userId: teamMembers.userId, ready: teamMembers.ready })
+    .from(teamMembers)
+    .where(eq(teamMembers.teamId, m.teamId));
+  const waiting = rows.filter(
+    (r) => r.userId !== m.leaderId && !r.ready,
+  ).length;
+  if (waiting > 0)
+    return {
+      ok: false,
+      error: `Waiting for ${waiting} more ${waiting === 1 ? "player" : "players"} to get ready.`,
+    };
+  return { ok: true, team: await teamFor(me.id) };
 }
 
 // "Invite teammates": creates a team led by the player and returns its code.
@@ -507,9 +562,19 @@ export async function makeLeader(memberId: string): Promise<TeamResult> {
     .limit(1);
   if (!target.length)
     return { ok: false, error: "That player is not on your team." };
-  await db
-    .update(teams)
-    .set({ leaderId: memberId })
-    .where(eq(teams.id, m.teamId));
+  await db.transaction(async (tx) => {
+    await tx
+      .update(teams)
+      .set({ leaderId: memberId })
+      .where(eq(teams.id, m.teamId));
+    // Leaders do not need to mark ready, so clear any old ready flag when a
+    // member is promoted.
+    await tx
+      .update(teamMembers)
+      .set({ ready: false })
+      .where(
+        and(eq(teamMembers.teamId, m.teamId), eq(teamMembers.userId, memberId)),
+      );
+  });
   return { ok: true, team: await teamFor(me.id) };
 }

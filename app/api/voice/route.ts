@@ -143,12 +143,13 @@ export async function POST(req: Request) {
         broadcast(room, p.id, p.id, "left", {});
       }
     }
+    // A player may join with their mic or speaker already switched off.
     const peer: VoicePeer = {
       id: peerId,
       userId: me.id,
       name: m[0].name,
-      muted: false,
-      deafened: false,
+      muted: body.muted === true,
+      deafened: body.deafened === true,
       last: now,
       out: [],
     };
@@ -162,7 +163,11 @@ export async function POST(req: Request) {
     // Existing members see the newcomer and wait for the newcomer's offer.
     for (const p of room.peers.values())
       if (p.id !== peerId)
-        push(room, p, peerId, "joined", { name: peer.name });
+        push(room, p, peerId, "joined", {
+          name: peer.name,
+          muted: peer.muted,
+          deafened: peer.deafened,
+        });
     return Response.json({ ok: true, cursor: room.seq, peers: others });
   }
 

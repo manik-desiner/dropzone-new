@@ -12,6 +12,7 @@ import {
   CircleDot,
   Download,
   Eraser,
+  Eye,
   Grid3x3,
   House,
   Layers,
@@ -36,6 +37,7 @@ import {
   Undo2,
   UserRound,
   Users,
+  Check,
   Crown,
   MessageSquare,
   Waves,
@@ -222,12 +224,15 @@ export default function Plan({
     clearTimer = useRef<ReturnType<typeof setTimeout> | null>(null),
     delTimer = useRef<ReturnType<typeof setTimeout> | null>(null),
     ringDrag = useRef<{ fwd: PlanOp[]; inv: PlanOp[] } | null>(null);
-  // Shared squad planner: when the planner was opened from the team's Start
-  // planning button and the player is signed in, the map belongs to the whole
-  // team — every member can edit it and each change is synced to the others
-  // (see useSquadPlan). Opened from the Home card, the planner stays personal.
+  // Shared squad planner: when the planner was opened from Team Discussion
+  // and the player is signed in, the map belongs to the whole team. Only the
+  // leader may edit it; every other member gets a live, view-only map (see
+  // useSquadPlan). The permission check also happens on the server. Opened
+  // from the Home card, the planner stays personal.
   const shared = !!fromSquad && !!user;
-  const sync = useSquadPlan(shared, user?.id ?? "", (plan) => {
+  const canEdit = !shared || squad?.isLeader === true;
+  const readOnly = !canEdit;
+  const sync = useSquadPlan(shared, user?.id ?? "", canEdit, (plan) => {
     patch({
       map: plan.map,
       shapes: plan.shapes,
@@ -237,6 +242,23 @@ export default function Plan({
       knowEdits: plan.knowEdits,
     });
   });
+  // If leadership is handed over while this planner is open, stop any active
+  // editing mode straight away.
+  useEffect(() => {
+    if (!readOnly) return;
+    active.current = null;
+    ringDrag.current = null;
+    setTool("pan");
+    setAdding(false);
+    setFixing(false);
+    setFixId(null);
+    setDelOpen(false);
+    setDelArm(null);
+    setFsErase(false);
+    setSelRing(null);
+    setLabelAt(null);
+    setConfirmClear(false);
+  }, [readOnly]);
   const [full, setFull] = useState(false);
   // Fullscreen zoom buttons (+ / -): each click sends a new request object.
   const [zoomReq, setZoomReq] = useState<{ f: number } | null>(null);
@@ -471,6 +493,7 @@ export default function Plan({
   }
 
   function addLabel() {
+    if (readOnly) return;
     const text = labelText.trim().slice(0, 80);
     if (!text || !labelAt) return;
     commit([...w.shapes, { id: uid(), t: "text", at: labelAt, text, color }]);
@@ -495,6 +518,7 @@ export default function Plan({
   // Apply a change to the plan. In the squad planner the same change is sent
   // to the team straight away, so it shows up on everyone's planner.
   function applyChange(change: Partial<Work>) {
+    if (readOnly) return;
     if (!shared) {
       patch(change);
       return;
@@ -505,6 +529,7 @@ export default function Plan({
   }
   // Record the current map state, then apply a change.
   function edit(change: Partial<Work>) {
+    if (readOnly) return;
     if (shared) {
       const before = planFromWork(w);
       const after = planFromWork({ ...w, ...change });
@@ -526,6 +551,7 @@ export default function Plan({
     patch(change);
   }
   function undo() {
+    if (readOnly) return;
     const step = past[past.length - 1];
     if (!step) return;
     active.current = null;
@@ -540,6 +566,7 @@ export default function Plan({
     patch(step.snap);
   }
   function redo() {
+    if (readOnly) return;
     const step = future[0];
     if (!step) return;
     active.current = null;
@@ -555,6 +582,7 @@ export default function Plan({
 
   // --- edits ------------------------------------------------------------
   function commit(shapes: Shape[], extra: Partial<Work> = {}) {
+    if (readOnly) return;
     active.current = null;
     edit({ shapes, ...extra });
   }
@@ -565,6 +593,7 @@ export default function Plan({
   }
   // Drag-created shapes (line, arrow, polygon lasso, rectangle, circle).
   function createShape(kind: string, pts: Point[]) {
+    if (readOnly) return;
     const [a, b] = pts;
     let s: Shape;
     if (kind === "line" || kind === "arrow" || kind === "flight")
@@ -584,6 +613,7 @@ export default function Plan({
     edit({ shapes: [...w.shapes, s] });
   }
   function remove(id: string) {
+    if (readOnly) return;
     if (id.startsWith("~")) {
       // Built-in knowledge marker: switch it off in this plan (Undo brings
       // it back).
@@ -596,6 +626,7 @@ export default function Plan({
   // Zone circles: the drag itself records one undo step (ringBegin) and then
   // updates the positions live (ringMove); Erase removes one circle.
   function ringBegin() {
+    if (readOnly) return;
     if (shared) {
       // One undo step for the whole drag: it only moves the rings, so undo /
       // redo are simply the rings before / after the drag.
@@ -612,6 +643,7 @@ export default function Plan({
     setFuture([]);
   }
   function ringMove(rings: Ring[]) {
+    if (readOnly) return;
     if (shared && ringDrag.current) {
       const fwd: PlanOp[] = [{ t: "rings", rings }];
       ringDrag.current.fwd = fwd;
@@ -625,12 +657,14 @@ export default function Plan({
     patch({ rings });
   }
   function ringRemove(i: number) {
+    if (readOnly) return;
     edit({ rings: (w.rings ?? []).filter((_, j) => j !== i) });
     setSelRing((sn) =>
       sn === null ? null : sn === i + 1 ? null : sn > i + 1 ? sn - 1 : sn,
     );
   }
   function ringChange(i: number, change: Partial<Ring>) {
+    if (readOnly) return;
     edit({
       rings: (w.rings ?? []).map((r, j) => (j === i ? { ...r, ...change } : r)),
     });
@@ -639,6 +673,7 @@ export default function Plan({
   // circle on the map (and pick the Zone tool so it can be dragged right
   // away); tap it again to un-highlight it.
   function pickZone(n: number) {
+    if (readOnly) return;
     active.current = null;
     setFsErase(false);
     setError("");
@@ -658,6 +693,7 @@ export default function Plan({
   // back: a new circle nested inside the innermost existing one (or the
   // whole set of 8 if there are none yet).
   function addZoneRing(n: number) {
+    if (readOnly) return;
     active.current = null;
     setFsErase(false);
     setError("");
@@ -679,6 +715,7 @@ export default function Plan({
     if (tool !== "zone") setTool("zone");
   }
   function addSpot(kind: string, at: Point) {
+    if (readOnly) return;
     if (w.knowledge.length >= 2000) return;
     // A marker you just placed should be visible: switch its kind on.
     setShow((s) => (s.includes(kind) ? s : [...s, kind]));
@@ -690,6 +727,7 @@ export default function Plan({
   // Works for both your own markers and the built-in knowledge markers (the
   // move is saved in this plan's knowEdits).
   function spotMove(id: string, at: Point) {
+    if (readOnly) return;
     if (id.startsWith("~")) {
       edit({
         knowEdits: {
@@ -714,6 +752,7 @@ export default function Plan({
   // removes every marker of that kind — your own markers are deleted and
   // the built-in ones are switched off in this plan.
   function deleteKind(kind: string) {
+    if (readOnly) return;
     if (delArm === kind) {
       if (delTimer.current) clearTimeout(delTimer.current);
       setDelArm(null);
@@ -735,6 +774,7 @@ export default function Plan({
     delTimer.current = setTimeout(() => setDelArm(null), 4000);
   }
   function pick(p: Point) {
+    if (readOnly) return;
     // `tool` is the Strategy tool; when Knowledge "Add" mode is active the
     // Planner passes `know:<kind>` as mapTool instead, so branch on that.
     const tool = mapTool;
@@ -784,6 +824,7 @@ export default function Plan({
   }
 
   function choose(next: string) {
+    if (readOnly) return;
     active.current = null;
     setFsErase(false);
     setSelRing(null);
@@ -800,6 +841,7 @@ export default function Plan({
     dropLabel();
   }
   function chooseMap(m: string) {
+    if (readOnly) return;
     active.current = null;
     setFixId(null);
     setFocusSpot(null);
@@ -809,6 +851,7 @@ export default function Plan({
     applyChange({ map: m, knowEdits: undefined });
   }
   function clearAll() {
+    if (readOnly) return;
     if (
       !w.shapes.length &&
       !w.zones.length &&
@@ -836,13 +879,15 @@ export default function Plan({
   const fixActive = mode === "know" && fixing && !adding;
   // Fullscreen Erase mode takes over the map without touching the panel's tool.
   const eraseMap = full && fsErase;
-  const mapTool = eraseMap
-    ? "select"
-    : knowActive
-      ? `know:${knowKind}`
-      : fixActive
-        ? "knowMod"
-        : tool;
+  const mapTool = readOnly
+    ? "pan"
+    : eraseMap
+      ? "select"
+      : knowActive
+        ? `know:${knowKind}`
+        : fixActive
+          ? "knowMod"
+          : tool;
   // Every kind shown in the Knowledge lists: the standard ones plus any
   // other kinds found in markers of older saved plans.
   const spotKinds = Array.from(
@@ -869,17 +914,30 @@ export default function Plan({
   );
   const shownBuildings = buildHits.slice(0, 40);
   const userBuildings = w.knowledge.filter((s) => s.kind === "Building");
-  const hint = eraseMap
-    ? hints.select
-    : knowActive
-      ? `Tap the map to add a ${knowKind} marker.`
-      : fixActive
-        ? fixId
-          ? "Now tap where the marker should move to."
-          : "Tap a marker to pick it, then tap its new position."
-      : tool === "zone" && selRing !== null
-        ? `Zone ${selRing} is highlighted: drag its outline on the map to move it — an inner circle can't leave the circle around it.`
-        : hints[tool] ?? "";
+  // Readers cannot open the Info tab to toggle marker kinds, so always show
+  // every custom marker the leader placed plus any built-in kind they moved.
+  const movedIds = new Set(Object.keys(edits.at ?? {}));
+  const renderShow = readOnly
+    ? Array.from(
+        new Set([
+          ...w.knowledge.map((s) => s.kind),
+          ...builtin.filter((b) => movedIds.has(b.id)).map((b) => b.kind),
+        ]),
+      )
+    : show;
+  const hint = readOnly
+    ? "View only — only the team leader can use the planning tools. Their changes appear here live."
+    : eraseMap
+      ? hints.select
+      : knowActive
+        ? `Tap the map to add a ${knowKind} marker.`
+        : fixActive
+          ? fixId
+            ? "Now tap where the marker should move to."
+            : "Tap a marker to pick it, then tap its new position."
+        : tool === "zone" && selRing !== null
+          ? `Zone ${selRing} is highlighted: drag its outline on the map to move it — an inner circle can't leave the circle around it.`
+          : hints[tool] ?? "";
 
   // Squad member rows, shared by the roster card and the fullscreen panel.
   const squadList = (collapsed: boolean) =>
@@ -894,6 +952,16 @@ export default function Plan({
               <span className="teamMemberText">{m.name}</span>
               {m.me && <span className="teamMe">you</span>}
             </span>
+            {!m.isLeader && m.ready && (
+              <span
+                className="teamReadyMark"
+                role="img"
+                aria-label={`${m.name} is ready`}
+                title="Ready"
+              >
+                <Check size={14} strokeWidth={3} aria-hidden="true" />
+              </span>
+            )}
             {m.isLeader && (
               <span className="teamBadge">
                 <Crown size={13} /> Leader
@@ -907,23 +975,39 @@ export default function Plan({
   return (
     <>
       <div className={"stage" + (full ? " isFull" : "")} ref={frame}>
-      <div>
-        <p className="fieldLabel">Choose map</p>
-        <div className="mapPicker five" role="radiogroup" aria-label="Choose map">
-          {maps.map((m) => (
-            <button
-              key={m}
-              type="button"
-              role="radio"
-              aria-checked={w.map === m}
-              className={w.map === m ? "active" : undefined}
-              onClick={() => chooseMap(m)}
-            >
-              {m}
-            </button>
-          ))}
+      {readOnly ? (
+        <div className="readOnlyBanner" role="status">
+          <span className="readOnlyIcon" aria-hidden="true">
+            <Eye size={18} />
+          </span>
+          <span>
+            <strong>View only · {w.map}</strong>
+            <span>
+              {squad
+                ? "Only the team leader can use the planning tools. Their changes appear on this map live."
+                : "Checking your squad role…"}
+            </span>
+          </span>
         </div>
-      </div>
+      ) : (
+        <div>
+          <p className="fieldLabel">Choose map</p>
+          <div className="mapPicker five" role="radiogroup" aria-label="Choose map">
+            {maps.map((m) => (
+              <button
+                key={m}
+                type="button"
+                role="radio"
+                aria-checked={w.map === m}
+                className={w.map === m ? "active" : undefined}
+                onClick={() => chooseMap(m)}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {squad && squad.members.length > 0 && (
         <div className="squadBox" aria-label="Squad players">
@@ -1039,7 +1123,7 @@ export default function Plan({
             <TeamChat user={user} compact startClosed={false} toggle={false} />
           </div>
         )}
-        {full && (
+        {full && !readOnly && (
           <div className="mapHistory">
             <button
               type="button"
@@ -1071,7 +1155,7 @@ export default function Plan({
             </button>
           </div>
         )}
-        {full && (
+        {full && !readOnly && (
           /* Fixed strip of drawing-tool buttons on the left edge. It is not
              part of the Hide/Show tools panel: the panel can be collapsed and
              the tools stay reachable. Hidden by CSS below 768px, where the
@@ -1105,14 +1189,15 @@ export default function Plan({
           ringBegin={ringBegin}
           ringMove={ringMove}
           ringRemove={ringRemove}
-          showSpots={show}
+          showSpots={renderShow}
           builtin={builtin}
           knowEdits={edits}
-          focusSpot={focusSpot}
-          pickSpot={fixId}
+          focusSpot={readOnly ? null : focusSpot}
+          pickSpot={readOnly ? null : fixId}
           onSpotPick={(id) => setFixId((cur) => (cur === id ? null : id))}
           zoom={zoomReq}
           full={full}
+          readOnly={readOnly}
           pick={pick}
           draw={draw}
           create={createShape}
@@ -1128,9 +1213,18 @@ export default function Plan({
         >
           <span
             className="chatLive"
-            title="Changes made by anyone in your squad show up here live"
+            title={
+              readOnly
+                ? "The leader's changes show up here live"
+                : "Your changes show up live for everyone in your squad"
+            }
           >
-            <i aria-hidden="true" /> {sync.ready ? "Live squad plan" : "Connecting…"}
+            <i aria-hidden="true" />{" "}
+            {sync.ready
+              ? readOnly
+                ? "Live squad plan · view only"
+                : "Live squad plan"
+              : "Connecting…"}
           </span>
           <span className="squadSyncText">
             {sync.error
@@ -1140,10 +1234,28 @@ export default function Plan({
                     ? "You edited last"
                     : `${sync.last.name} edited last`
                   : "Nothing drawn yet") +
-                " · everyone in your squad can edit this map and sees each change live."}
+                (readOnly
+                  ? " · only the team leader can use the planning tools."
+                  : " · your changes appear live for everyone in your squad.")}
           </span>
         </div>
       )}
+      {readOnly ? (
+        <div className="readOnlyPanel">
+          <span className="readOnlyIcon" aria-hidden="true">
+            <Eye size={19} />
+          </span>
+          <span>
+            <strong>View only</strong>
+            <span>
+              {squad
+                ? "The team leader is in control of the map tools. Follow their plan as it updates live."
+                : "Checking your squad role…"}
+            </span>
+          </span>
+        </div>
+      ) : (
+        <>
       {full && open && (
         <div className="panelGrip" title="Drag down to hide the panel">
           <span />
@@ -1659,6 +1771,8 @@ export default function Plan({
           )}
         </div>
       )}
+        </>
+      )}
       </div>
       </div>
 
@@ -1675,7 +1789,7 @@ export default function Plan({
         . {hint}
       </p>
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className={"grid gap-3 " + (readOnly ? "grid-cols-1" : "grid-cols-2")}>
         <button
           type="button"
           className="outlineBtn"
@@ -1685,16 +1799,18 @@ export default function Plan({
             // switched on (and follows this plan's erased / moved markers).
             downloadImage(w, {
               builtin,
-              kinds: show,
+              kinds: renderShow,
               knowEdits: edits,
             }).catch(() => setError("Could not export the image."));
           }}
         >
-          <Download size={17} /> Download
+          <Download size={17} /> Download map
         </button>
-        <button type="button" className="primary" disabled={busy} onClick={save}>
-          {busy ? "Syncing…" : "Save plan"}
-        </button>
+        {!readOnly && (
+          <button type="button" className="primary" disabled={busy} onClick={save}>
+            {busy ? "Syncing…" : "Save plan"}
+          </button>
+        )}
       </div>
       {error && <p role="alert">{error}</p>}
     </>

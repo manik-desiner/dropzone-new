@@ -16,17 +16,20 @@ const newId = () =>
   Math.random().toString(36).slice(2, 10) +
   Date.now().toString(36);
 
-// Keeps the Map Planner in step with the team's shared plan.
+// Keeps the Map Planner in step with the team's shared plan. `allowEdit` is
+// true only for the team leader: members still receive every change live,
+// but their local edits are never queued or sent.
 //
 // `base` is the plan confirmed by the server at log position `seq`;
-// `pending` holds this player's changes that the server has not confirmed
+// `pending` holds the leader's changes that the server has not confirmed
 // yet. What is shown is always base + pending, so an edit appears at once
-// and is re-applied on top of teammates' changes when they come in. The
+// and is re-applied on top of the server's latest plan when it comes in. The
 // server's log position is the single order everyone agrees on, so all
 // planners end up with the same map.
 export function useSquadPlan(
   active: boolean,
   uid: string,
+  allowEdit: boolean,
   apply: (plan: SquadPlan) => void,
 ) {
   const [ready, setReady] = useState(false);
@@ -44,6 +47,9 @@ export function useSquadPlan(
   applyRef.current = apply;
   const onRef = useRef(false);
   onRef.current = active && !!uid;
+  // Only the team leader may send changes; everyone else only pulls the plan.
+  const allowRef = useRef(false);
+  allowRef.current = onRef.current && allowEdit;
   const genRef = useRef(0);
 
   // What the player should see: the confirmed plan plus our own changes
@@ -91,10 +97,10 @@ export function useSquadPlan(
     }
   }
 
-  // Share one local change with the team.
+  // Share one local change with the team (leader only).
   function send(ops: PlanOp[]) {
     const s = c.current;
-    if (!onRef.current || !ops.length) return;
+    if (!allowRef.current || !ops.length) return;
     const rings = ops.every((o) => o.t === "rings");
     const tail = s.pending[s.pending.length - 1];
     if (
@@ -186,7 +192,7 @@ export function useSquadPlan(
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", wake);
     };
-  }, [active, uid]);
+  }, [active, uid, allowEdit]);
 
   return { ready, error, last, send };
 }

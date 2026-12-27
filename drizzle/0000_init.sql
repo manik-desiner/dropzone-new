@@ -76,8 +76,11 @@ CREATE TABLE IF NOT EXISTS "teamMembers" (
   "teamId" uuid NOT NULL,
   "userId" text NOT NULL UNIQUE,
   "name" text NOT NULL,
+  "ready" boolean NOT NULL DEFAULT false,
   "joinedAt" timestamp with time zone NOT NULL DEFAULT now()
 );
+-- Existing local databases were created before the ready column was added.
+ALTER TABLE "teamMembers" ADD COLUMN IF NOT EXISTS "ready" boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS "teamMembers_teamId_idx" ON "teamMembers" ("teamId");
 
 -- Squad chat (Team Discussion): live messages between members of one team.

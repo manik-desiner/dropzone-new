@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, Crown, LogIn, Map, UserPlus, Users, X } from "lucide-react";
+import { Check, Copy, Crown, Eye, LogIn, Map, UserPlus, Users, X } from "lucide-react";
 import {
   createTeam,
   disbandTeam,
@@ -8,6 +8,8 @@ import {
   joinTeam,
   leaveTeam,
   makeLeader,
+  setTeamReady,
+  startTeamPlanning,
   type TeamResult,
   type TeamRow,
 } from "@/app/actions";
@@ -40,7 +42,9 @@ async function copyText(text: string) {
 // Squad team panel on the Team Discussion screen: create a team and invite
 // teammates with its code ("Invite teammates"), or join a team with a code
 // ("Join a team"). Whoever creates the team is its leader, and the leader can
-// hand leadership to another member.
+// hand leadership to another member. Non-leaders tap Ready and can open a
+// view-only squad map; the leader's Start planning button unlocks once every
+// other member is ready.
 export default function TeamPanel({
   user,
   onLogin,
@@ -73,8 +77,9 @@ export default function TeamPanel({
 
   useEffect(() => {
     refresh();
-    // Pick up teammates joining, leaving or a new leader while the page is open.
-    const id = setInterval(refresh, 15000);
+    // Pick up teammates joining, leaving, getting ready or a new leader while
+    // the page is open.
+    const id = setInterval(refresh, 3000);
     const onFocus = () => refresh();
     window.addEventListener("focus", onFocus);
     return () => {
@@ -152,6 +157,22 @@ export default function TeamPanel({
       setError("Could not copy the code. Select it and copy it by hand.");
     }
   }
+
+  async function toggleReady() {
+    if (!team) return;
+    const myReady = team.members.find((m) => m.me)?.ready ?? false;
+    await run("ready", () => setTeamReady(!myReady));
+  }
+
+  async function start() {
+    if (await run("start", startTeamPlanning)) onPlan();
+  }
+
+  // Only the other members ("everyone") need to be ready; the leader starts.
+  const waitingOn = team ? team.members.filter((m) => !m.isLeader) : [];
+  const readyCount = waitingOn.filter((m) => m.ready).length;
+  const everyoneReady = readyCount === waitingOn.length;
+  const myReady = team?.members.find((m) => m.me)?.ready ?? false;
 
   return (
     <div className="panel teamPanel">
@@ -292,6 +313,16 @@ export default function TeamPanel({
                   <span className="teamMemberText">{m.name}</span>
                   {m.me && <span className="teamMe">you</span>}
                 </span>
+                {!m.isLeader && m.ready && (
+                  <span
+                    className="teamReadyMark"
+                    role="img"
+                    aria-label={`${m.name} is ready`}
+                    title="Ready"
+                  >
+                    <Check size={14} strokeWidth={3} aria-hidden="true" />
+                  </span>
+                )}
                 {m.isLeader ? (
                   <span className="teamBadge">
                     <Crown size={13} /> Leader
@@ -303,6 +334,11 @@ export default function TeamPanel({
                       "chip teamLeaderBtn" +
                       (arm === `leader:${m.id}` ? " armed" : "")
                     }
+                    aria-label={
+                      arm === `leader:${m.id}`
+                        ? `Confirm giving leadership to ${m.name}`
+                        : `Give leadership to ${m.name}`
+                    }
                     disabled={!!busy}
                     onClick={() =>
                       confirmTap(`leader:${m.id}`, () => {
@@ -313,24 +349,77 @@ export default function TeamPanel({
                     <Crown size={13} />
                     {arm === `leader:${m.id}`
                       ? "Tap again to confirm"
-                      : "Make leader"}
+                      : "Give leadership"}
                   </button>
                 ) : null}
               </li>
             ))}
           </ul>
 
-          {/* The squad is formed: jump straight into planning on the map. */}
-          <button type="button" className="primary teamStart" onClick={onPlan}>
-            <Map size={17} /> Start planning
-          </button>
+          {team.isLeader ? (
+            <>
+              <button
+                type="button"
+                className="primary teamStart"
+                disabled={!!busy || !everyoneReady}
+                aria-describedby="team-ready-hint"
+                onClick={start}
+              >
+                <Map size={17} />{" "}
+                {busy === "start" ? "Starting…" : "Start planning"}
+              </button>
+              <p
+                id="team-ready-hint"
+                className={
+                  "planNote teamReadyHint" + (everyoneReady ? " isReady" : "")
+                }
+              >
+                {waitingOn.length === 0
+                  ? "Share the team code to invite players. You can start whenever you are ready."
+                  : everyoneReady
+                    ? `All ${waitingOn.length} ${waitingOn.length === 1 ? "player is" : "players are"} ready. Start planning when you are.`
+                    : `${readyCount} of ${waitingOn.length} ${waitingOn.length === 1 ? "player" : "players"} ready. Start planning unlocks when everyone is ready.`}
+              </p>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={"teamReadyBtn" + (myReady ? " isReady" : "")}
+                aria-pressed={myReady}
+                disabled={!!busy}
+                onClick={toggleReady}
+              >
+                <Check size={17} strokeWidth={3} />{" "}
+                {busy === "ready" ? "Saving…" : "Ready"}
+              </button>
+              <p
+                className={
+                  "planNote teamReadyHint" + (myReady ? " isReady" : "")
+                }
+              >
+                {myReady
+                  ? "You are ready. Tap Ready again if you need more time."
+                  : "Tap Ready when you are set. The team leader can start planning once everyone is ready."}
+              </p>
+              {/* Members follow the leader's plan live, without editing tools. */}
+              <button
+                type="button"
+                className="outlineBtn teamViewBtn"
+                disabled={!!busy}
+                onClick={onPlan}
+              >
+                <Eye size={17} /> View squad map
+              </button>
+            </>
+          )}
 
           <div className="teamFoot">
             {team.isLeader ? (
               <>
                 <p className="planNote teamHint">
                   {team.members.length > 1
-                    ? "You are the team leader. You can make another player the leader, or disband the team."
+                    ? "You are the team leader. You can give leadership to another player from the list above, or disband the team."
                     : "You are the team leader. Share the code above to invite teammates, or disband the team any time."}
                 </p>
                 <button
@@ -352,8 +441,8 @@ export default function TeamPanel({
             ) : (
               <>
                 <p className="planNote teamHint">
-                  You are a member of this team. The leader can hand leadership
-                  to another player.
+                  You are a member of this team. The leader can give leadership
+                  to another player from the list above.
                 </p>
                 <button
                   type="button"

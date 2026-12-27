@@ -1,12 +1,11 @@
 // Shared squad planner: the Map Planner opened from Team Discussion's
-// "Start planning" button is one map shared by the whole team. Every player
-// in the team can draw on it and every change shows up on the others'
+// "Start planning" button is one map shared by the whole team. Only the team
+// leader can edit it; every change shows up on the other members' view-only
 // planners within a couple of seconds.
 //
 // Changes travel as small edit operations (one shape added / erased /
-// changed, rings or zones moved, map switched), so two players drawing at
-// the same time both keep their marks. The server keeps an ordered log of
-// the operations (table `teamPlanOps`) and the current plan is the log
+// changed, rings or zones moved, map switched). The server keeps an ordered
+// log of the operations (table `teamPlanOps`) and the current plan is the log
 // folded in order with `applyOps`. Pure module: used on the server
 // (app/actions.ts) and in the browser (components/plan.tsx).
 import { z } from "zod";
