@@ -77,6 +77,34 @@ function shiftRing(poly: [number, number][]): [number, number][] {
 
 const cache = new Map<string, BuiltinMarker[]>();
 
+// Warm the planner's starting map while the player is still waiting (for
+// example on the Ready screen): kick off its knowledge data and its
+// low-resolution preview image so the planner's first paint does not wait
+// on them. Fire-and-forget and safe on the server (no window = no-op).
+export function warmPlanner(map: string) {
+  if (typeof window === "undefined") return;
+  const file = FILES[map] ?? "erangel";
+  void loadKnowledge(map).catch(() => {});
+  const preview = new Image();
+  preview.decoding = "async";
+  preview.src = `/maps/${file}-preview.webp`;
+  if ("requestIdleCallback" in window) {
+    window.requestIdleCallback(() => {
+      // Zoom-0 tiles are the first sharp layer the planner asks for.
+      for (const [x, y] of [
+        [0, 0],
+        [1, 0],
+        [0, 1],
+        [1, 1],
+      ]) {
+        const t = new Image();
+        t.decoding = "async";
+        t.src = `/maps/tiles/${file}/0/${x}_${y}.webp`;
+      }
+    });
+  }
+}
+
 export async function loadKnowledge(map: string): Promise<BuiltinMarker[]> {
   const file = FILES[map] ?? "erangel";
   const hit = cache.get(file);

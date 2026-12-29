@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, Crown, Eye, LogIn, Map, UserPlus, Users, X } from "lucide-react";
+import { Check, Copy, Crown, LogIn, Map, UserPlus, Users, X } from "lucide-react";
 import {
   createTeam,
   disbandTeam,
@@ -20,6 +20,7 @@ import {
   teamFromEvent,
   tellSquad,
 } from "@/lib/squadState";
+import { warmPlanner } from "@/lib/knowledge";
 
 const CODE_LENGTH = 6;
 
@@ -49,9 +50,8 @@ async function copyText(text: string) {
 // Squad team panel on the Team Discussion screen: create a team and invite
 // teammates with its code ("Invite teammates"), or join a team with a code
 // ("Join a team"). Whoever creates the team is its leader, and the leader can
-// hand leadership to another member. Non-leaders tap Ready and can open a
-// view-only squad map; the leader's Start planning button unlocks once every
-// other member is ready.
+// hand leadership to another member. Non-leaders tap Ready and wait here:
+// when the leader's Start planning lands, their planner opens on its own.
 export default function TeamPanel({
   user,
   onLogin,
@@ -89,6 +89,9 @@ export default function TeamPanel({
   // example the leadership handover that just ran while leaving the planner),
   // so a slower getTeam() that started earlier cannot put the old team back.
   const version = useRef(0);
+  // Set once this screen has handed a ready teammate over to the planner, so
+  // the fast watch fires its auto-open exactly once per mount.
+  const autoOpened = useRef(false);
 
   useEffect(() => {
     squadFlash.error = "";
@@ -115,10 +118,12 @@ export default function TeamPanel({
   useEffect(() => {
     refresh();
     // Pick up teammates joining, leaving, getting ready or a new leader while
-    // the page is open.
+    // the page is open. The countdown is only read inside the tick, so a
+    // ready teammate's ~1s watch below can tighten this cycle on the fly.
     const id = setInterval(() => {
       if (document.visibilityState === "visible") refresh();
     }, 3000);
+    autoOpened.current = false;
     const onFocus = () => refresh();
     const onTeam = (e: Event) => {
       // The team being created is provisional until the server answers.
@@ -202,6 +207,7 @@ export default function TeamPanel({
       id: "",
       code: "",
       isLeader: true,
+      planningStartedAt: null,
       members: [
         { id: user.id, name: user.name, isLeader: true, me: true, ready: false },
       ],
@@ -362,6 +368,46 @@ export default function TeamPanel({
   const myReady = team?.members.find((m) => m.me)?.ready ?? false;
   // Members arrive in join order, so the first non-leader is next in line.
   const successor = team?.members.find((m) => !m.isLeader);
+
+  // Auto-open: a ready non-leader is waiting for the leader, so while they
+  // are ready we check the team's start stamp about once a second (only
+  // while this screen is actually visible). The moment it appears we open
+  // the view-only planner — no button to tap, no 3-second poll to wait out.
+  // The stamp is cleared whenever anyone changes Ready, so an old stamp
+  // from a finished session can never reopen the planner by itself.
+  const watching =
+    !!team && !team.isLeader && myReady && team.id !== "";
+  const startedAt = team?.planningStartedAt ?? null;
+  useEffect(() => {
+    if (!watching || autoOpened.current) return;
+    if (startedAt) {
+      autoOpened.current = true;
+      onPlan();
+      return;
+    }
+    const id = setInterval(() => {
+      if (document.visibilityState === "visible") refresh();
+    }, 1000);
+    return () => clearInterval(id);
+  }, [watching, startedAt, refresh, onPlan]);
+
+  // While a non-leader is ready (or anyone hovers the leader's Start
+  // button), warm the planner now — its code chunk and the starting map's
+  // image and knowledge data — so the auto-open paints at once instead of
+  // downloading the map while the squad is already waiting.
+  useEffect(() => {
+    if (!team || (!team.isLeader && !myReady)) return;
+    warmPlanner("Erangel");
+    const kick = () => {
+      void import("./plan").catch(() => {});
+    };
+    if ("requestIdleCallback" in window) {
+      const handle = window.requestIdleCallback(kick, { timeout: 4000 });
+      return () => window.cancelIdleCallback(handle);
+    }
+    const t = setTimeout(kick, 1200);
+    return () => clearTimeout(t);
+  }, [team, myReady]);
 
   return (
     <div className="panel teamPanel">
@@ -589,18 +635,9 @@ export default function TeamPanel({
                 }
               >
                 {myReady
-                  ? "You are ready. Tap Ready again if you need more time."
-                  : "Tap Ready when you are set. The team leader can start planning once everyone is ready."}
+                  ? "You are ready. Your map opens by itself the moment the leader starts planning — tap Ready again if you need more time."
+                  : "Tap Ready when you are set. Once everyone is ready, the leader starts planning and your map opens on its own."}
               </p>
-              {/* Members follow the leader's plan live, without editing tools. */}
-              <button
-                type="button"
-                className="outlineBtn teamViewBtn"
-                disabled={!!busy}
-                onClick={onPlan}
-              >
-                <Eye size={17} /> View squad map
-              </button>
             </>
           )}
 

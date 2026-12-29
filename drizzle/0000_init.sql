@@ -69,8 +69,11 @@ CREATE TABLE IF NOT EXISTS "teams" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   "code" text NOT NULL UNIQUE,
   "leaderId" text NOT NULL,
+  "planningStartedAt" timestamp with time zone,
   "createdAt" timestamp with time zone NOT NULL DEFAULT now()
 );
+-- Existing local databases were created before the planning stamp existed.
+ALTER TABLE "teams" ADD COLUMN IF NOT EXISTS "planningStartedAt" timestamp with time zone;
 CREATE TABLE IF NOT EXISTS "teamMembers" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   "teamId" uuid NOT NULL,

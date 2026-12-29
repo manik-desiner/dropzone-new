@@ -319,6 +319,9 @@ export type TeamRow = {
   code: string;
   isLeader: boolean;
   members: TeamMember[];
+  // ISO time the leader last tapped "Start planning", or null. Ready
+  // non-leaders watch for this instead of polling the whole team.
+  planningStartedAt: string | null;
 };
 export type TeamResult =
   | { ok: true; team: TeamRow | null }
@@ -351,7 +354,11 @@ async function membership(userId: string) {
   if (!mine.length) return null;
   const teamId = mine[0].teamId;
   const t = await db
-    .select({ code: teams.code, leaderId: teams.leaderId })
+    .select({
+      code: teams.code,
+      leaderId: teams.leaderId,
+      planningStartedAt: teams.planningStartedAt,
+    })
     .from(teams)
     .where(eq(teams.id, teamId))
     .limit(1);
@@ -359,7 +366,12 @@ async function membership(userId: string) {
     await db.delete(teamMembers).where(eq(teamMembers.teamId, teamId));
     return null;
   }
-  return { teamId, code: t[0].code, leaderId: t[0].leaderId };
+  return {
+    teamId,
+    code: t[0].code,
+    leaderId: t[0].leaderId,
+    planningStartedAt: t[0].planningStartedAt?.toISOString() ?? null,
+  };
 }
 
 async function teamFor(userId: string): Promise<TeamRow | null> {
@@ -379,6 +391,7 @@ async function teamFor(userId: string): Promise<TeamRow | null> {
     id: m.teamId,
     code: m.code,
     isLeader: m.leaderId === userId,
+    planningStartedAt: m.planningStartedAt,
     members: rows.map((r) => ({
       id: r.userId,
       name: r.name,
@@ -451,6 +464,13 @@ export async function setTeamReady(ready: boolean): Promise<TeamResult> {
     .where(
       and(eq(teamMembers.teamId, m.teamId), eq(teamMembers.userId, me.id)),
     );
+  // The lineup just changed, so a previous "planning started" no longer
+  // applies: clearing it keeps ready teammates from auto-opening into a
+  // stale session. The leader's next Start stamps a fresh time.
+  await db
+    .update(teams)
+    .set({ planningStartedAt: null })
+    .where(eq(teams.id, m.teamId));
   return { ok: true, team: await teamFor(me.id) };
 }
 
@@ -476,6 +496,13 @@ export async function startTeamPlanning(): Promise<TeamResult> {
       ok: false,
       error: `Waiting for ${waiting} more ${waiting === 1 ? "player" : "players"} to get ready.`,
     };
+  // Stamp the start time so every ready teammate's screen notices within
+  // about a second and opens its planner on its own. Returned in the team
+  // below, so the leader's own client needs no extra round trip either.
+  await db
+    .update(teams)
+    .set({ planningStartedAt: new Date() })
+    .where(eq(teams.id, m.teamId));
   return { ok: true, team: await teamFor(me.id) };
 }
 
@@ -507,6 +534,7 @@ export async function createTeam(): Promise<TeamResult> {
           id: t.id,
           code: t.code,
           isLeader: true,
+          planningStartedAt: null,
           members: [
             { id: me.id, name: me.name, isLeader: true, me: true, ready: false },
           ],

@@ -3,11 +3,15 @@ import { useEffect, useRef, useState } from "react";
 import { getSquadPlan, pushSquadOps, type SquadPlanLast } from "@/app/actions";
 import { applyOps, blankPlan, type PlanOp, type SquadPlan } from "@/lib/squadPlan";
 
-// How often the planner checks for changes made by teammates.
+// How often the planner checks for changes made by teammates. After a
+// change arrives the next check follows at once (see the loop in the
+// effect), so a leader drawing continuously streams to teammates almost
+// live instead of in 1.2s chunks.
 const POLL_MS = 1200;
-// Ring drags move on every pointer move: wait briefly after the last move
-// and send the final position as one change.
-const DRAG_MS = 250;
+// Ring drags move on every pointer move. Send the position right away and
+// again every ~90ms while it keeps moving (latest position wins), so
+// teammates watch the circle travel instead of seeing it jump at drag end.
+const DRAG_MS = 90;
 
 type Batch = { opId: string; ops: PlanOp[]; sent: boolean };
 
@@ -41,6 +45,7 @@ export function useSquadPlan(
     pending: [] as Batch[],
     shown: "",
     drag: null as ReturnType<typeof setTimeout> | null,
+    lastDragSent: 0,
     inFlight: false,
   });
   const applyRef = useRef(apply);
@@ -74,27 +79,43 @@ export function useSquadPlan(
     setError(message);
   }
 
+  // One batch at a time: sending several batches in parallel lets them
+  // reach the server out of order, and a later batch landing first would
+  // briefly paint a plan that is missing the earlier mark. The next batch
+  // goes out as soon as the previous one is stored (or dropped), which on
+  // a healthy connection is a single round trip.
+  function pump() {
+    const s = c.current;
+    if (s.inFlight) return;
+    const b = s.pending.find((x) => !x.sent);
+    if (!b) return;
+    b.sent = true;
+    s.inFlight = true;
+    const done = () => {
+      s.inFlight = false;
+      pump();
+    };
+    pushSquadOps(b.opId, b.ops)
+      .then((r) => {
+        if (!r.ok) drop(b.opId, r.error);
+        else setError((e) => (e ? "" : e));
+      })
+      .catch(() =>
+        drop(
+          b.opId,
+          "Could not sync your change. Check your connection and try again.",
+        ),
+      )
+      .finally(done);
+  }
+
   function flush() {
     const s = c.current;
     if (s.drag) {
       clearTimeout(s.drag);
       s.drag = null;
     }
-    for (const b of s.pending) {
-      if (b.sent) continue;
-      b.sent = true;
-      pushSquadOps(b.opId, b.ops)
-        .then((r) => {
-          if (!r.ok) drop(b.opId, r.error);
-          else setError((e) => (e ? "" : e));
-        })
-        .catch(() =>
-          drop(
-            b.opId,
-            "Could not sync your change. Check your connection and try again.",
-          ),
-        );
-    }
+    pump();
   }
 
   // Share one local change with the team (leader only).
@@ -117,25 +138,37 @@ export function useSquadPlan(
     }
     show();
     if (rings) {
-      if (!s.drag)
-        s.drag = setTimeout(() => {
-          s.drag = null;
-          flush();
-        }, DRAG_MS);
+      // Stream the drag: the first position goes out immediately, then at
+      // most one flush per DRAG_MS while it keeps moving. The final
+      // position is flushed by the drag-end timer (and by flush() calls
+      // from later edits), so teammates end on the exact spot.
+      const now = Date.now();
+      if (now - s.lastDragSent >= DRAG_MS) {
+        s.lastDragSent = now;
+        pump();
+      }
+      if (s.drag) clearTimeout(s.drag);
+      s.drag = setTimeout(() => {
+        s.drag = null;
+        s.lastDragSent = Date.now();
+        flush();
+      }, DRAG_MS);
     } else flush();
   }
 
-  function pull(gen: number) {
+  // Fetch once; resolves true when the server sent a newer plan. A failed
+  // fetch resolves false and leaves the last shown plan untouched.
+  function pull(gen: number): Promise<boolean> {
     const s = c.current;
-    if (!onRef.current || s.inFlight) return;
+    if (!onRef.current || s.inFlight) return Promise.resolve(false);
     s.inFlight = true;
-    getSquadPlan(s.seq)
+    return getSquadPlan(s.seq)
       .then((r) => {
-        if (genRef.current !== gen) return;
+        if (genRef.current !== gen) return false;
         s.inFlight = false;
         if (!r.ok) {
           setError(r.error);
-          return;
+          return false;
         }
         setError((e) => (e ? "" : e));
         setReady(true);
@@ -147,12 +180,16 @@ export function useSquadPlan(
         if (r.plan && r.seq >= s.seq) {
           s.base = r.plan;
           s.seq = r.seq;
+          show();
+          return true;
         }
         show();
+        return false;
       })
       .catch(() => {
-        if (genRef.current !== gen) return;
+        if (genRef.current !== gen) return false;
         s.inFlight = false;
+        return false;
       });
   }
 
@@ -173,22 +210,53 @@ export function useSquadPlan(
     setReady(false);
     setError("");
     setLast(null);
+    s.lastDragSent = 0;
     if (!(active && uid)) return;
     // Show the blank shared plan first; edits made before the first answer
     // lands are applied on top of the team's plan when it arrives.
     show();
-    pull(gen);
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") pull(genRef.current);
-    }, POLL_MS);
+    // Poll loop: fetch, and if the leader just changed something fetch
+    // again straight away (up to a few in a row) instead of waiting out
+    // the next 1.2s tick — a mark appears after one round trip, not one
+    // round trip plus a poll wait. When nothing changed we settle back to
+    // the calm POLL_MS rhythm, and only while the screen is visible.
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const loop = async () => {
+      if (stopped) return;
+      if (document.visibilityState !== "visible") {
+        timer = setTimeout(loop, POLL_MS);
+        return;
+      }
+      let changed = false;
+      try {
+        changed = await pull(genRef.current);
+      } catch {
+        changed = false;
+      }
+      if (stopped) return;
+      let burst = 0;
+      while (changed && burst < 4 && !stopped) {
+        burst += 1;
+        if (document.visibilityState !== "visible") break;
+        try {
+          changed = await pull(genRef.current);
+        } catch {
+          changed = false;
+        }
+      }
+      if (!stopped) timer = setTimeout(loop, POLL_MS);
+    };
+    void loop();
     // Coming back to the planner should show teammates' latest changes.
     const wake = () => {
-      if (document.visibilityState === "visible") pull(genRef.current);
+      if (document.visibilityState === "visible") void pull(genRef.current);
     };
     window.addEventListener("focus", wake);
     document.addEventListener("visibilitychange", wake);
     return () => {
-      clearInterval(id);
+      stopped = true;
+      if (timer) clearTimeout(timer);
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", wake);
     };

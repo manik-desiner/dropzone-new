@@ -73,6 +73,10 @@ export const teams = pgTable("teams", {
   id: uuid("id").defaultRandom().primaryKey(),
   code: text("code").notNull().unique(),
   leaderId: text("leaderId").notNull(),
+  // The moment the leader last tapped "Start planning" (null = not started
+  // yet). Ready teammates watch this and open their planner automatically;
+  // it is cleared as soon as anyone changes their Ready state.
+  planningStartedAt: timestamp("planningStartedAt", { withTimezone: true }),
   createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
 });
 export const teamMembers = pgTable("teamMembers", {

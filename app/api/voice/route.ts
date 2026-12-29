@@ -56,10 +56,14 @@ function broadcast(
   for (const p of room.peers.values()) if (p.id !== exceptId) push(room, p, from, kind, data);
 }
 
-// Drop peers that stopped polling and tell the rest they left.
-function prune(room: Room, now: number) {
+// Drop peers that stopped polling and tell the rest they left. `exceptId`
+// spares one peer: the one making this request is demonstrably alive, even
+// if its last poll is older than GONE_MS (a locked phone keeps no timers).
+// Pruning it here would delete the caller's own session root and branch,
+// so its very next poll would end the call it just resumed.
+function prune(room: Room, now: number, exceptId?: string) {
   for (const p of [...room.peers.values()]) {
-    if (now - p.last > GONE_MS) {
+    if (p.id !== exceptId && now - p.last > GONE_MS) {
       room.peers.delete(p.id);
       broadcast(room, p.id, p.id, "left", {});
     }
@@ -173,7 +177,7 @@ export async function POST(req: Request) {
 
   const room = rooms.get(teamId);
   if (!room) return fail("Voice channel is not open.");
-  prune(room, now);
+  prune(room, now, peerId);
   const peer = room.peers.get(peerId);
   if (!peer || peer.userId !== me.id) return fail("Voice session ended.");
 

@@ -363,6 +363,11 @@ export function VoiceProvider({
         if (!conn) {
           if (!peersRef.current.has(pid)) addBuddy(pid, "connecting");
           conn = makeConn(pid);
+        } else if (conn.pc.signalingState !== "stable") {
+          // A rejoin offer on a connection that never finished its first
+          // negotiation: restart the pair cleanly instead of dropping it.
+          closeConn(pid);
+          conn = makeConn(pid);
         }
         try {
           await conn.pc.setRemoteDescription({
@@ -404,9 +409,65 @@ export function VoiceProvider({
     [addBuddy, closeConn, flushIce, makeConn, syncBuddies],
   );
 
+  // The server forgot this peer (it prunes peers that stop polling while a
+  // phone is locked, the tab is backgrounded, or the connection drops):
+  // join again with the same peer id and mic/speaker choices, then carry on.
+  // Keeping the peer id means this rejoins instead of looking like a second
+  // device taking you over, and the cursor restarts so no event is replayed.
+  const rejoin = useCallback(
+    async (s: Session): Promise<boolean> => {
+      const res = await signal({
+        action: "join",
+        team: s.team,
+        peer: s.peer,
+        muted: !micOnRef.current,
+        deafened: !speakerOnRef.current,
+      });
+      if (!res.ok || session.current !== s) return false;
+      cursor.current = Number(res.cursor) || 0;
+      const others = (res.peers ?? []) as {
+        id: string;
+        name: string;
+        muted: boolean;
+        deafened: boolean;
+      }[];
+      // Fresh peer list: connections to peers the server no longer lists are
+      // dropped, the rest are re-offered below so audio resumes.
+      for (const pid of [...conns.current.keys()]) {
+        if (!others.some((p) => p.id === pid)) closeConn(pid);
+      }
+      peersRef.current.clear();
+      for (const p of others) {
+        addBuddy(p.id, "connecting", p.name, p.muted, p.deafened);
+      }
+      for (const p of others) {
+        let conn = conns.current.get(p.id);
+        if (!conn) conn = makeConn(p.id);
+        try {
+          const offer = await conn.pc.createOffer();
+          await conn.pc.setLocalDescription(offer);
+          await signal({
+            action: "send",
+            team: s.team,
+            peer: s.peer,
+            to: p.id,
+            kind: "offer",
+            data: { type: offer.type, sdp: offer.sdp },
+          });
+        } catch {
+          /* that teammate will show as "connecting…" until they rejoin */
+        }
+        if (session.current !== s) return false;
+      }
+      return true;
+    },
+    [addBuddy, closeConn, makeConn],
+  );
+
   const pollLoop = useCallback(
     async (run: number) => {
       let fails = 0;
+      let rejoins = 0;
       while (run === runRef.current && session.current) {
         const s = session.current;
         let res: Awaited<ReturnType<typeof signal>>;
@@ -431,11 +492,33 @@ export function VoiceProvider({
         }
         if (run !== runRef.current || !session.current) return;
         if (!res.ok) {
-          stopLocal(
-            "Squad voice ended. Tap Mic or Speaker to start again.",
-          );
-          return;
+          // A rejected poll used to hang up the call. The usual cause is
+          // benign — the server pruned this peer while the phone was locked
+          // or backgrounded — so rejoin once with the same mic/speaker state
+          // and keep talking instead of ending the voice session.
+          rejoins += 1;
+          if (rejoins > 3) {
+            stopLocal(
+              "Squad voice ended. Tap Mic or Speaker to start again.",
+            );
+            return;
+          }
+          let back = false;
+          try {
+            back = await rejoin(s);
+          } catch {
+            back = false;
+          }
+          if (run !== runRef.current || session.current !== s) return;
+          if (!back) {
+            stopLocal(
+              "Squad voice ended. Tap Mic or Speaker to start again.",
+            );
+            return;
+          }
+          continue;
         }
+        rejoins = 0;
         cursor.current = Number(res.cursor) || cursor.current;
         const events = (res.events ?? []) as {
           from: string;
@@ -453,7 +536,7 @@ export function VoiceProvider({
         await sleep(350);
       }
     },
-    [handleEvent, stopLocal],
+    [handleEvent, rejoin, stopLocal],
   );
 
   const sendState = useCallback(
