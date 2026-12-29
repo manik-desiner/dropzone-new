@@ -59,6 +59,7 @@ import { downloadImage } from "@/lib/snapshot";
 import { BuiltinMarker, loadKnowledge } from "@/lib/knowledge";
 import type { Point } from "./planner";
 import { getTeam, type TeamRow } from "@/app/actions";
+import { noteSquad, squadCache, teamFromEvent } from "@/lib/squadState";
 import TeamChat from "./chat";
 import { VoiceBar } from "./voice";
 import { useSquadPlan } from "./useSquadPlan";
@@ -181,27 +182,52 @@ export default function Plan({
   const [builtin, setBuiltin] = useState<BuiltinMarker[]>([]);
   // Squad roster: the players in the user's team, shown only when the planner
   // was opened from the team's "Start planning" button (not from the Map
-  // Planner card). Refreshed on focus and every few seconds while planning,
-  // in case a teammate joins meanwhile.
-  const [squad, setSquad] = useState<TeamRow | null>(null);
+  // Planner card). The team cached by Team Discussion is shown at once, so
+  // the leader's editing tools and the roster appear without waiting for
+  // another round trip; it is then kept fresh on focus, every few seconds and
+  // whenever another screen reports a squad change ("dz-team").
+  const [squad, setSquad] = useState<TeamRow | null>(() =>
+    fromSquad ? squadCache.team : null,
+  );
   // The roster can be hidden to free up space on the map.
   const [squadOpen, setSquadOpen] = useState(true);
   useEffect(() => {
     if (!fromSquad) return;
     let alive = true;
-    const load = () =>
-      getTeam()
-        .then((t) => {
-          if (alive) setSquad(t);
-        })
-        .catch(() => {});
+    let fetching = false;
+    const apply = (t: TeamRow | null) => {
+      if (!alive) return;
+      noteSquad(t);
+      setSquad(t);
+    };
+    const load = async () => {
+      if (fetching) return;
+      fetching = true;
+      try {
+        apply(await getTeam());
+      } catch {
+        /* keep the last known roster */
+      } finally {
+        fetching = false;
+      }
+    };
     load();
-    const timer = setInterval(load, 8000);
-    window.addEventListener("focus", load);
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") load();
+    }, 8000);
+    const onFocus = () => load();
+    const onTeam = (e: Event) => {
+      const t = teamFromEvent(e);
+      if (t === undefined) load();
+      else apply(t);
+    };
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("dz-team", onTeam);
     return () => {
       alive = false;
       clearInterval(timer);
-      window.removeEventListener("focus", load);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("dz-team", onTeam);
     };
   }, [fromSquad]);
   useEffect(() => {
@@ -1206,7 +1232,9 @@ export default function Plan({
       </div>
 
       <div className="stageTools" ref={panel}>
-      {shared && (
+      {/* Fullscreen keeps the floating tools panel clean: no "Connecting…"
+          or "last edited" strip. Real sync errors still surface. */}
+      {shared && (!full || sync.error) && (
         <div
           className={"squadSync" + (sync.error ? " err" : "")}
           role="status"

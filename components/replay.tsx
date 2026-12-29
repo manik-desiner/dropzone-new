@@ -1,11 +1,19 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+} from "react";
 import {
   ArrowUpRight,
+  ChevronsDown,
+  ChevronsUp,
   Circle,
   CircleDot,
   Clock,
   Eraser,
+  FastForward,
   Flag,
   Grid3x3,
   Layers,
@@ -19,6 +27,7 @@ import {
   Plane,
   Play,
   Redo2,
+  Rewind,
   RotateCw,
   Route,
   Save,
@@ -145,12 +154,53 @@ export default function Replay({
   // of a paused video, which gets in the way of drawing on the frame).
   const [paused, setPaused] = useState(true),
     [dur, setDur] = useState(0);
-  const seekEl = useRef<HTMLInputElement>(null),
+  const progEl = useRef<HTMLDivElement>(null),
     timeEl = useRef<HTMLSpanElement>(null),
     dragSeek = useRef(false);
   // Quarter turns (clockwise) applied to the device video, so a clip that is
   // sideways or too small on a portrait phone can be turned upright.
   const [rot, setRot] = useState(0);
+  // YouTube-style player chrome over the bottom of the picture: `ctlOn` is
+  // whether it is showing (it fades out by itself while the video plays),
+  // `ctlOff` means the viewer put it away on purpose with the chevron button
+  // and a small "Show controls" pill stays behind to bring it back. `ctlAct`
+  // is bumped on every touch of the controls to restart the auto-hide wait.
+  const [ctlOn, setCtlOn] = useState(true);
+  const [ctlOff, setCtlOff] = useState(false);
+  const [ctlAct, setCtlAct] = useState(0);
+  const showCtlEl = useRef<HTMLButtonElement>(null);
+  // Double-tap seek flash ("10 seconds" back / forward).
+  const [nudgeFx, setNudgeFx] = useState<{ dir: 1 | -1; key: number } | null>(
+    null,
+  );
+  const nudgeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Tap tracking on the picture: with a mouse a click acts at once; with a
+  // finger the tap waits a moment so a double tap can be told apart.
+  const ptype = useRef("mouse");
+  const tapRef = useRef<{ t: number; timer: number } | null>(null);
+  useEffect(() => {
+    if (ctlOff) showCtlEl.current?.focus();
+  }, [ctlOff]);
+  // Auto-hide: while the video plays, the controls step out of the way after
+  // a few quiet seconds; pausing (or the video ending) brings them back.
+  useEffect(() => {
+    if (paused || !ctlOn || ctlOff) return;
+    const t = setTimeout(() => {
+      if (!dragSeek.current) setCtlOn(false);
+    }, 3200);
+    return () => clearTimeout(t);
+  }, [paused, ctlOn, ctlOff, ctlAct]);
+  useEffect(() => {
+    if (paused && !ctlOff) setCtlOn(true);
+  }, [paused, ctlOff]);
+  // Pending gesture timers are dropped when leaving the screen.
+  useEffect(
+    () => () => {
+      if (nudgeTimer.current) clearTimeout(nudgeTimer.current);
+      if (tapRef.current) clearTimeout(tapRef.current.timer);
+    },
+    [],
+  );
   // Height of the in-flow video frame in normal mode (the picture is laid
   // out by measure(), see below).
   const [frameH, setFrameH] = useState(0);
@@ -509,8 +559,8 @@ export default function Replay({
     }
   }
 
-  // --- device video playback (custom control bar) ---------------------------
-  // The time text and seek slider are updated straight in the DOM on each
+  // --- device video playback (YouTube-style overlay controls) ---------------
+  // The time text and progress fill are updated straight in the DOM on each
   // timeupdate so playing doesn't re-render the whole toolset four times a
   // second.
   const syncTime = useCallback(() => {
@@ -518,8 +568,13 @@ export default function Replay({
     if (!v) return;
     const t = v.currentTime || 0,
       d = isFinite(v.duration) ? v.duration : 0;
-    if (seekEl.current && !dragSeek.current)
-      seekEl.current.value = String(Math.min(t, d || 0));
+    const pct = d > 0 ? Math.min(1, Math.max(0, t / d)) : 0;
+    const pe = progEl.current;
+    if (pe && !dragSeek.current) {
+      pe.style.setProperty("--p", `${(pct * 100).toFixed(2)}%`);
+      pe.setAttribute("aria-valuenow", String(Math.round(t)));
+      pe.setAttribute("aria-valuetext", `${clock(t)} of ${clock(d)}`);
+    }
     if (timeEl.current)
       timeEl.current.textContent = `${clock(t)} / ${clock(d)}`;
   }, []);
@@ -529,9 +584,115 @@ export default function Replay({
     if (v.paused) void v.play().catch(() => {});
     else v.pause();
   }
-  function seekTo(t: number) {
+  // Any touch of the controls keeps them up and restarts the auto-hide wait
+  // (the effect above watches `ctlAct`).
+  function wakeCtl() {
+    setCtlOn(true);
+    setCtlAct((n) => n + 1);
+  }
+  // Chevron button: the viewer put the controls away on purpose, leaving the
+  // small "Show controls" pill behind.
+  function hideCtl() {
+    setCtlOff(true);
+    setCtlOn(false);
+  }
+  function showCtl() {
+    setCtlOff(false);
+    setCtlOn(true);
+    setCtlAct((n) => n + 1);
+  }
+  // Progress bar: pointer drag seeks and shows the time under the finger.
+  function seekFromPointer(e: ReactPointerEvent<HTMLDivElement>) {
+    const el = progEl.current,
+      v = video.current;
+    if (!el || !v) return;
+    const d = isFinite(v.duration) ? v.duration : 0;
+    if (!d) return;
+    const r = el.getBoundingClientRect();
+    const p = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    const t = p * d;
+    v.currentTime = t;
+    el.style.setProperty("--p", `${(p * 100).toFixed(2)}%`);
+    el.setAttribute("aria-valuenow", String(Math.round(t)));
+    el.setAttribute("aria-valuetext", `${clock(t)} of ${clock(d)}`);
+    if (timeEl.current)
+      timeEl.current.textContent = `${clock(t)} / ${clock(d)}`;
+  }
+  // Keyboard seeking on the progress bar: arrows step 5 seconds, Home / End
+  // jump to the start or end.
+  function seekKey(e: ReactKeyboardEvent<HTMLDivElement>) {
     const v = video.current;
-    if (v && isFinite(t)) v.currentTime = t;
+    if (!v) return;
+    const d = isFinite(v.duration) ? v.duration : 0;
+    let t: number | null = null;
+    if (e.key === "ArrowLeft" || e.key === "ArrowDown") t = v.currentTime - 5;
+    else if (e.key === "ArrowRight" || e.key === "ArrowUp")
+      t = v.currentTime + 5;
+    else if (e.key === "Home") t = 0;
+    else if (e.key === "End") t = d;
+    if (t === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    v.currentTime = Math.min(Math.max(0, t), d || 0);
+    syncTime();
+    wakeCtl();
+  }
+  // Double-tap ±10 seconds on the left / right side of the picture, with a
+  // short YouTube-style flash showing which way it jumped.
+  function nudge(delta: number) {
+    const v = video.current;
+    if (!v) return;
+    const d = isFinite(v.duration) ? v.duration : 0;
+    v.currentTime = Math.min(Math.max(0, (v.currentTime || 0) + delta), d || 0);
+    syncTime();
+    setNudgeFx((cur) => ({
+      dir: delta > 0 ? 1 : -1,
+      key: (cur?.key ?? 0) + 1,
+    }));
+    if (nudgeTimer.current) clearTimeout(nudgeTimer.current);
+    nudgeTimer.current = setTimeout(() => setNudgeFx(null), 800);
+  }
+  // Taps on the picture, YouTube style. With a mouse a click plays / pauses.
+  // On a touch screen: one tap shows or hides the controls, a double tap on
+  // the left / right side jumps 10 seconds, and a double tap in the middle
+  // plays / pauses. (While a drawing tool is picked, `.videoLayer` catches
+  // the touches instead, so nothing here fires while drawing.)
+  function onFrameClick(e: ReactMouseEvent<HTMLDivElement>) {
+    const v = video.current;
+    if (!v) return;
+    if (ptype.current === "mouse") {
+      if (!ctlOff) wakeCtl();
+      togglePlay();
+      return;
+    }
+    const now = performance.now();
+    const last = tapRef.current;
+    if (last && now - last.t < 280) {
+      clearTimeout(last.timer);
+      tapRef.current = null;
+      const r = e.currentTarget.getBoundingClientRect();
+      const fx = (e.clientX - r.left) / (r.width || 1);
+      if (fx < 0.35) nudge(-10);
+      else if (fx > 0.65) nudge(10);
+      else togglePlay();
+      return;
+    }
+    if (last) clearTimeout(last.timer);
+    const timer = window.setTimeout(() => {
+      tapRef.current = null;
+      if (ctlOff) {
+        setCtlOff(false);
+        setCtlOn(true);
+      } else if (v.paused) {
+        // Paused: the controls stay up; a tap only makes sure they are there.
+        setCtlAct((n) => n + 1);
+      } else {
+        // Playing: a tap shows or hides the controls, like the YouTube app.
+        setCtlOn((on) => !on);
+        setCtlAct((n) => n + 1);
+      }
+    }, 300);
+    tapRef.current = { t: now, timer };
   }
 
   // --- video source ---------------------------------------------------------
@@ -767,6 +928,9 @@ export default function Replay({
   // tool; otherwise the panel's tool (or the floating strip's) is used.
   const eraseMap = full && fsErase;
   const drawTool = eraseMap ? "select" : tool;
+  // Nothing picked on the frame: the picture itself takes taps, so the
+  // player behaves like YouTube (center play button, tap to show controls).
+  const watching = !eraseMap && drawTool === "pan";
   const hint =
     eraseMap || drawTool === "select"
       ? hints.select
@@ -1154,6 +1318,14 @@ export default function Replay({
               <div
                 className="vFrame"
                 style={!full && frameH ? { height: frameH } : undefined}
+                onPointerDown={(e) => {
+                  ptype.current = e.pointerType || "mouse";
+                }}
+                onPointerMove={(e) => {
+                  // Desktop: moving the mouse over a hidden bar brings it back.
+                  if (e.pointerType === "mouse" && !ctlOff && !ctlOn) wakeCtl();
+                }}
+                onClick={onFrameClick}
               >
                 <video
                 playsInline
@@ -1173,7 +1345,6 @@ export default function Replay({
                       }
                     : undefined
                 }
-                onClick={togglePlay}
                 onLoadedMetadata={(e) => {
                   const v = e.currentTarget;
                   setDur(isFinite(v.duration) ? v.duration : 0);
@@ -1194,62 +1365,135 @@ export default function Replay({
                 onEmptied={() => setPaused(true)}
                 onResize={measure}
                 />
-              </div>
-            )}
-            {local && (
-              <div className="vCtl" role="group" aria-label="Video playback">
-                <button
-                  type="button"
-                  className="vPlay"
-                  aria-label={paused ? "Play video" : "Pause video"}
-                  title={paused ? "Play" : "Pause"}
-                  onClick={togglePlay}
+                {nudgeFx && (
+                  <div
+                    key={nudgeFx.key}
+                    className={"vNudge" + (nudgeFx.dir > 0 ? " fwd" : " back")}
+                    aria-hidden="true"
+                  >
+                    {nudgeFx.dir > 0 ? (
+                      <FastForward size={28} fill="currentColor" />
+                    ) : (
+                      <Rewind size={28} fill="currentColor" />
+                    )}
+                    <span>10 seconds</span>
+                  </div>
+                )}
+                {paused && watching && ctlOn && !ctlOff && (
+                  <button
+                    type="button"
+                    className="vBigPlay"
+                    aria-label="Play video"
+                    title="Play"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      togglePlay();
+                      wakeCtl();
+                    }}
+                  >
+                    <Play size={32} fill="currentColor" />
+                  </button>
+                )}
+                <div
+                  className={"vChrome" + (ctlOn && !ctlOff ? " on" : "")}
+                  role="group"
+                  aria-label="Video playback"
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={() => wakeCtl()}
                 >
-                  {paused ? (
-                    <Play size={20} fill="currentColor" />
-                  ) : (
-                    <Pause size={20} fill="currentColor" />
-                  )}
-                </button>
-                <input
-                  ref={seekEl}
-                  className="vSeek"
-                  type="range"
-                  min={0}
-                  max={dur || 0}
-                  step={0.05}
-                  defaultValue={0}
-                  disabled={!dur}
-                  aria-label="Seek"
-                  onPointerDown={() => {
-                    dragSeek.current = true;
-                  }}
-                  onPointerUp={() => {
-                    dragSeek.current = false;
-                    syncTime();
-                  }}
-                  onPointerCancel={() => {
-                    dragSeek.current = false;
-                    syncTime();
-                  }}
-                  onChange={(e) => {
-                    dragSeek.current = true;
-                    seekTo(Number(e.currentTarget.value));
-                    syncTime();
-                  }}
-                />
-                <span className="vTime" ref={timeEl}>
-                  0:00 / 0:00
-                </span>
-                <button
-                  type="button"
-                  className="vRot"
-                  aria-label="Rotate video 90 degrees"
-                  title="Rotate video"
-                  onClick={() => setRot((r) => (r + 1) % 4)}
-                >
-                  <RotateCw size={18} />
-                </button>
+                  <div
+                    ref={progEl}
+                    className="vProg"
+                    role="slider"
+                    tabIndex={0}
+                    aria-label="Seek"
+                    aria-valuemin={0}
+                    aria-valuemax={Math.round(dur) || 0}
+                    aria-disabled={!dur}
+                    onKeyDown={seekKey}
+                    onPointerDown={(e) => {
+                      if (!dur) return;
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      dragSeek.current = true;
+                      seekFromPointer(e);
+                      wakeCtl();
+                    }}
+                    onPointerMove={(e) => {
+                      if (dragSeek.current) seekFromPointer(e);
+                    }}
+                    onPointerUp={(e) => {
+                      if (!dragSeek.current) return;
+                      dragSeek.current = false;
+                      if (e.currentTarget.hasPointerCapture(e.pointerId))
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      syncTime();
+                    }}
+                    onPointerCancel={() => {
+                      dragSeek.current = false;
+                      syncTime();
+                    }}
+                  >
+                    <span className="vTrack">
+                      <span className="vFill" />
+                      <span className="vKnob" />
+                    </span>
+                  </div>
+                  <div className="vRow">
+                    <button
+                      type="button"
+                      className="vBtn vPlay"
+                      aria-label={paused ? "Play video" : "Pause video"}
+                      title={paused ? "Play" : "Pause"}
+                      onClick={() => {
+                        togglePlay();
+                        wakeCtl();
+                      }}
+                    >
+                      {paused ? (
+                        <Play size={22} fill="currentColor" />
+                      ) : (
+                        <Pause size={22} fill="currentColor" />
+                      )}
+                    </button>
+                    <span className="vTime" ref={timeEl}>
+                      0:00 / 0:00
+                    </span>
+                    <span className="vGap" />
+                    <button
+                      type="button"
+                      className="vBtn"
+                      aria-label="Rotate video 90 degrees"
+                      title="Rotate video"
+                      onClick={() => setRot((r) => (r + 1) % 4)}
+                    >
+                      <RotateCw size={20} />
+                    </button>
+                    <button
+                      type="button"
+                      className="vBtn"
+                      aria-label="Hide playback controls"
+                      title="Hide controls"
+                      onClick={hideCtl}
+                    >
+                      <ChevronsDown size={20} />
+                    </button>
+                  </div>
+                </div>
+                {(ctlOff || (!ctlOn && !watching)) && (
+                  <button
+                    type="button"
+                    ref={showCtlEl}
+                    className="vCtlShow"
+                    aria-label="Show playback controls"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      showCtl();
+                    }}
+                  >
+                    <ChevronsUp size={16} />
+                    Show controls
+                  </button>
+                )}
               </div>
             )}
             {playing && (

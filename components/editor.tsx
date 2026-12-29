@@ -11,6 +11,8 @@ export default function Editor({
   busy,
   back,
   plan,
+  planBack,
+  exitSquad,
   squad,
   user,
   login,
@@ -23,6 +25,11 @@ export default function Editor({
   back: () => void;
   // Open the Map Planner (used by Team Discussion's Start planning button).
   plan: () => void;
+  // Return to Team Discussion without leaving the squad rooms (the server
+  // refused Start planning after the planner had already opened).
+  planBack: () => void;
+  // Leave the squad Map Planner and return to Team Discussion.
+  exitSquad: () => void;
   // True when the Map Planner was opened from the team's Start planning.
   squad: boolean;
   user: { id: string; name: string } | null;
@@ -47,7 +54,12 @@ export default function Editor({
           <i />
           {names[w.kind]}
         </h2>
-        <Discuss user={user} onLogin={login} onPlan={plan} />
+        <Discuss
+          user={user}
+          onLogin={login}
+          onPlan={plan}
+          onPlanBack={planBack}
+        />
       </section>
     );
   }
@@ -69,9 +81,14 @@ export default function Editor({
   }
   return (
     <section>
-      <button onClick={back}>
+      {/* Opened from Team Discussion, the Map Planner is a squad room, so the
+          back control says where it goes instead of showing "All tools". */}
+      <button
+        className={squad ? "exitSquadBtn" : undefined}
+        onClick={squad ? exitSquad : back}
+      >
         <ArrowLeft size={16} />
-        All tools
+        {squad ? "Exit to Team Discussion" : "All tools"}
       </button>
       <h2 className="mt-5">
         <i />

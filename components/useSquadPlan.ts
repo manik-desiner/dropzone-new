@@ -192,7 +192,10 @@ export function useSquadPlan(
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", wake);
     };
-  }, [active, uid, allowEdit]);
+    // `allowEdit` is read through allowRef on every render, so a leadership
+    // change (being promoted or handing over) takes effect without resetting
+    // the plan or pulling it a second time.
+  }, [active, uid]);
 
   return { ready, error, last, send };
 }

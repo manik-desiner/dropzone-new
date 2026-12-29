@@ -9,14 +9,22 @@ export default function Discuss({
   user,
   onLogin,
   onPlan,
+  onPlanBack,
 }: {
   user: { id: string; name: string } | null;
   onLogin: () => void;
   onPlan: () => void;
+  // Back to Team Discussion without handing over (Start planning refused).
+  onPlanBack: () => void;
 }) {
   return (
     <div className="discuss">
-      <TeamPanel user={user} onLogin={onLogin} onPlan={onPlan} />
+      <TeamPanel
+        user={user}
+        onLogin={onLogin}
+        onPlan={onPlan}
+        onPlanBack={onPlanBack}
+      />
       <VoiceBar />
       <TeamChat user={user} />
     </div>

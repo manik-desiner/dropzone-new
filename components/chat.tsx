@@ -46,25 +46,43 @@ export default function TeamChat({
   const listRef = useRef<HTMLDivElement>(null);
   // Stay pinned to the newest message unless the player scrolled up.
   const stick = useRef(true);
+  // Messages sent from this screen that the server has not confirmed yet, and
+  // whether a poll is already on its way (so slow answers never pile up).
+  const outgoing = useRef<ChatRow[]>([]);
+  const polling = useRef(false);
+
+  // Server messages plus any still on their way, so a poll that lands before
+  // sendChat answers cannot make a just-sent message flicker away.
+  const withPending = (list: ChatRow[]) => {
+    const extra = outgoing.current.filter((p) => !list.some((r) => r.id === p.id));
+    return extra.length ? [...list, ...extra] : list;
+  };
 
   const refresh = useCallback(async () => {
+    if (polling.current) return;
+    polling.current = true;
     try {
       const res = await listChat();
       setRows((prev) => {
         if (res === null) return null;
+        const next = withPending(res);
         if (
           Array.isArray(prev) &&
-          prev.length === res.length &&
+          prev.length === next.length &&
           prev.every(
             (r, i) =>
-              r.id === res[i].id && r.body === res[i].body && r.mine === res[i].mine,
+              r.id === next[i].id &&
+              r.body === next[i].body &&
+              r.mine === next[i].mine,
           )
         )
           return prev;
-        return res;
+        return next;
       });
     } catch {
       /* keep showing the last loaded messages */
+    } finally {
+      polling.current = false;
     }
   }, []);
 
@@ -75,6 +93,7 @@ export default function TeamChat({
     setRows(undefined);
     setText("");
     setError("");
+    outgoing.current = [];
     stick.current = true;
     if (!uid) {
       setRows(null);
@@ -82,7 +101,8 @@ export default function TeamChat({
     }
     refresh();
     // Someone typing in the squad should appear on its own: poll while the
-    // screen is visible, and refresh again whenever the tab comes back.
+    // screen is visible, and refresh again whenever the tab comes back or
+    // the squad changes (created, joined, left).
     const id = setInterval(() => {
       if (document.visibilityState === "visible") refresh();
     }, POLL_MS);
@@ -91,11 +111,13 @@ export default function TeamChat({
       if (document.visibilityState === "visible") refresh();
     };
     window.addEventListener("focus", onFocus);
+    window.addEventListener("dz-team", onFocus);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       clearInterval(id);
       clearTimeout(armTimer.current);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("dz-team", onFocus);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [refresh, uid]);
@@ -107,24 +129,51 @@ export default function TeamChat({
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [last, rows === null]);
 
+  // The message appears the moment Send is tapped (marked as sending) and is
+  // swapped for the server's copy when that answers; if sending fails it is
+  // taken back out and the text returns to the box.
   async function send() {
     const body = text.trim();
     if (!body || sending) return;
-    setSending(true);
+    const temp: ChatRow = {
+      id: "sending-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8),
+      name: user?.name ?? "",
+      body,
+      at: new Date().toISOString(),
+      mine: true,
+    };
+    outgoing.current = [...outgoing.current, temp];
+    setText("");
     setError("");
+    setSending(true);
+    stick.current = true;
+    setRows((prev) => {
+      const base = Array.isArray(prev) ? prev : [];
+      return [...base, temp];
+    });
     try {
       const res = await sendChat(body);
+      outgoing.current = outgoing.current.filter((p) => p.id !== temp.id);
       if (!res.ok) {
+        setRows((prev) =>
+          Array.isArray(prev) ? prev.filter((r) => r.id !== temp.id) : prev,
+        );
+        setText((cur) => cur || body);
         setError(res.error);
         return;
       }
-      setText("");
-      stick.current = true;
       setRows((prev) => {
         const base = Array.isArray(prev) ? prev : [];
-        return base.some((r) => r.id === res.row.id) ? base : [...base, res.row];
+        return base.some((r) => r.id === res.row.id)
+          ? base.filter((r) => r.id !== temp.id)
+          : base.map((r) => (r.id === temp.id ? res.row : r));
       });
     } catch {
+      outgoing.current = outgoing.current.filter((p) => p.id !== temp.id);
+      setRows((prev) =>
+        Array.isArray(prev) ? prev.filter((r) => r.id !== temp.id) : prev,
+      );
+      setText((cur) => cur || body);
       setError("Could not send the message. Check your connection and try again.");
     } finally {
       setSending(false);
@@ -150,8 +199,12 @@ export default function TeamChat({
       .finally(() => setBusy(false));
   }
 
-  // Hidden while logged out or when the player is not in a team.
-  if (!uid || rows === null || rows === undefined) return null;
+  // Hidden while logged out or when the player is not in a team. While the
+  // first load is in flight the chat still renders (header + composer), so a
+  // fullscreen chat panel never opens as an empty box.
+  if (!uid || rows === null) return null;
+  const loading = rows === undefined;
+  const list = rows ?? [];
 
   return (
     <div
@@ -166,9 +219,11 @@ export default function TeamChat({
           </span>
         </p>
         <span className="squadActs">
-          <span className="teamCount">
-            {rows.length} {rows.length === 1 ? "message" : "messages"}
-          </span>
+          {!loading && (
+            <span className="teamCount">
+              {list.length} {list.length === 1 ? "message" : "messages"}
+            </span>
+          )}
           {toggle && startClosed !== undefined && (
             <button
               type="button"
@@ -183,13 +238,13 @@ export default function TeamChat({
         </span>
       </div>
 
-      {open && rows.length === 0 && (
+      {open && !loading && list.length === 0 && (
         <p className="planNote chatEmpty">
           No messages yet. Say hi to your squad — everyone in the team sees
           this chat and new messages appear right away.
         </p>
       )}
-      {open && rows.length > 0 && (
+      {open && list.length > 0 && (
         <div
           className="chatList"
           ref={listRef}
@@ -202,7 +257,7 @@ export default function TeamChat({
               el.scrollHeight - el.scrollTop - el.clientHeight < 40;
           }}
         >
-          {rows.map((m) => (
+          {list.map((m) => (
             <article
               key={m.id}
               className={"chatMsg" + (m.mine ? " mine" : "")}
@@ -218,7 +273,7 @@ export default function TeamChat({
                   <span title={new Date(m.at).toLocaleString()}>
                     {clock(m.at)}
                   </span>
-                  {m.mine && (
+                  {m.mine && !m.id.startsWith("sending-") && (
                     <button
                       type="button"
                       className={"postDel" + (arm === m.id ? " danger" : "")}

@@ -1,42 +1,23 @@
-// In-call mic and speaker toggles. Kept free of React and WebRTC setup so the
-// muting logic can be exercised with fake tracks and audio elements in Node.
-
-type AudioTrackLike = { enabled: boolean };
-type AudioStreamLike = { getAudioTracks(): AudioTrackLike[] };
-
-// Mute / unmute the local microphone at the track level: a disabled track
-// sends silence (no voice) to every peer connection using it.
-export function setMicrophoneMuted(
-  stream: AudioStreamLike,
-  muted: boolean,
-): number {
-  const tracks = stream.getAudioTracks();
-  for (const track of tracks) track.enabled = !muted;
-  return tracks.length;
-}
-
-function streamOf(audio: HTMLAudioElement): AudioStreamLike | null {
-  const src: unknown = audio.srcObject;
-  if (
-    src &&
-    typeof src === "object" &&
-    typeof (src as AudioStreamLike).getAudioTracks === "function"
-  ) {
-    return src as AudioStreamLike;
-  }
-  return null;
-}
-
-// Silence a teammate's audio element three ways: mute the element, drop its
-// volume to zero, and disable the remote audio track. On unmute all three are
-// restored. The caller restarts playback when needed so the sound resumes.
-export function setSpeakerMuted(
+// Speaker on/off for squad voice. Kept free of React and WebRTC setup so the
+// attach / detach behaviour can be exercised with fake audio elements in Node.
+//
+// "Off" is a real stop: playback is paused and the remote stream is detached
+// from the audio element, not merely muted. "On" attaches the latest remote
+// stream (if one has arrived) and starts playback, returning the play promise
+// so the caller can surface browser autoplay blocks.
+export function setSpeakerOutput(
   audio: HTMLAudioElement,
-  muted: boolean,
-): void {
-  audio.muted = muted;
-  audio.volume = muted ? 0 : 1;
-  const stream = streamOf(audio);
-  if (!stream) return;
-  for (const track of stream.getAudioTracks()) track.enabled = !muted;
+  stream: MediaStream | null,
+  on: boolean,
+): Promise<void> | null {
+  audio.muted = false;
+  audio.volume = 1;
+  if (!on) {
+    audio.pause();
+    audio.srcObject = null;
+    return null;
+  }
+  if (stream && audio.srcObject !== stream) audio.srcObject = stream;
+  if (!audio.srcObject) return null;
+  return audio.play();
 }

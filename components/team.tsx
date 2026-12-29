@@ -13,6 +13,13 @@ import {
   type TeamResult,
   type TeamRow,
 } from "@/app/actions";
+import {
+  noteSquad,
+  squadCache,
+  squadFlash,
+  teamFromEvent,
+  tellSquad,
+} from "@/lib/squadState";
 
 const CODE_LENGTH = 6;
 
@@ -49,29 +56,59 @@ export default function TeamPanel({
   user,
   onLogin,
   onPlan,
+  onPlanBack,
 }: {
   user: { id: string; name: string } | null;
   onLogin: () => void;
   // Open the Map Planner to start planning with the squad.
   onPlan: () => void;
+  // Return to Team Discussion without handing over (used when the server
+  // refuses Start planning after the planner was already opened).
+  onPlanBack: () => void;
 }) {
-  // undefined = still loading, null = not in a team.
-  const [team, setTeam] = useState<TeamRow | null | undefined>(undefined);
+  // undefined = still loading, null = not in a team. The last known team from
+  // this session is shown at once and refreshed in the background, so
+  // coming back to Team Discussion never waits on a "Loading your team…".
+  const [team, setTeam] = useState<TeamRow | null | undefined>(() =>
+    squadCache.loaded ? squadCache.team : undefined,
+  );
   const [joinOpen, setJoinOpen] = useState(false);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(squadFlash.error);
   const [copied, setCopied] = useState(false);
   // Two-tap confirmation: which button is waiting for its second tap.
   const [arm, setArm] = useState("");
   const armTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const fetching = useRef(false);
+  // True while Invite teammates is waiting for the server: polls must not
+  // overwrite the provisional team shown during that moment.
+  const creating = useRef(false);
+  // Bumped whenever fresher team data arrives from another screen (for
+  // example the leadership handover that just ran while leaving the planner),
+  // so a slower getTeam() that started earlier cannot put the old team back.
+  const version = useRef(0);
+
+  useEffect(() => {
+    squadFlash.error = "";
+  }, []);
 
   const refresh = useCallback(async () => {
+    // Never stack polls on a slow connection: the next tick or focus tries
+    // again once the current request answers.
+    if (fetching.current || creating.current) return;
+    fetching.current = true;
+    const v = version.current;
     try {
-      setTeam(await getTeam());
+      const t = await getTeam();
+      if (version.current !== v) return;
+      noteSquad(t);
+      setTeam(t);
     } catch {
       // Keep the last known state; the next poll or focus retries.
+    } finally {
+      fetching.current = false;
     }
   }, []);
 
@@ -79,12 +116,28 @@ export default function TeamPanel({
     refresh();
     // Pick up teammates joining, leaving, getting ready or a new leader while
     // the page is open.
-    const id = setInterval(refresh, 3000);
+    const id = setInterval(() => {
+      if (document.visibilityState === "visible") refresh();
+    }, 3000);
     const onFocus = () => refresh();
+    const onTeam = (e: Event) => {
+      // The team being created is provisional until the server answers.
+      if (creating.current) return;
+      const t = teamFromEvent(e);
+      if (t === undefined) {
+        refresh();
+        return;
+      }
+      version.current += 1;
+      noteSquad(t);
+      setTeam(t);
+    };
     window.addEventListener("focus", onFocus);
+    window.addEventListener("dz-team", onTeam);
     return () => {
       clearInterval(id);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("dz-team", onTeam);
       clearTimeout(armTimer.current);
       clearTimeout(copyTimer.current);
     };
@@ -99,10 +152,12 @@ export default function TeamPanel({
         setError(res.error);
         return false;
       }
+      version.current += 1;
+      noteSquad(res.team);
       setTeam(res.team);
-      // Let squad voice know straight away that the player is (no longer) in
-      // a team, so the mic controls appear or stop without waiting a poll.
-      window.dispatchEvent(new Event("dz-team"));
+      // Let squad voice and chat know straight away that the player is (no
+      // longer) in a team, carrying the new team so they need no extra call.
+      tellSquad(res.team);
       return true;
     } catch {
       setError(
@@ -127,13 +182,52 @@ export default function TeamPanel({
     action();
   }
 
+  // "Invite teammates" shows the team screen straight away: the player is
+  // listed as the leader while the server creates the team, and the real
+  // code fills the code box the moment it answers. The controls stay
+  // disabled until then, and if creating fails the Invite / Join screen
+  // comes back with the reason.
   async function invite() {
     if (!user) {
       onLogin();
       return;
     }
+    if (busy || team) return;
     setJoinOpen(false);
-    await run("create", createTeam);
+    setError("");
+    setBusy("create");
+    creating.current = true;
+    version.current += 1;
+    setTeam({
+      id: "",
+      code: "",
+      isLeader: true,
+      members: [
+        { id: user.id, name: user.name, isLeader: true, me: true, ready: false },
+      ],
+    });
+    try {
+      const res = await createTeam();
+      if (!res.ok) {
+        setTeam(null);
+        setError(res.error);
+        return;
+      }
+      version.current += 1;
+      noteSquad(res.team);
+      setTeam(res.team);
+      // Let squad voice and chat know straight away that the player is now
+      // in a team, carrying the new team so they need no extra call.
+      tellSquad(res.team);
+    } catch {
+      setTeam(null);
+      setError(
+        "Could not reach the server. Check your connection and try again.",
+      );
+    } finally {
+      creating.current = false;
+      setBusy("");
+    }
   }
 
   async function join() {
@@ -148,7 +242,7 @@ export default function TeamPanel({
   }
 
   async function share() {
-    if (!team) return;
+    if (!team || !team.code) return;
     if (await copyText(team.code)) {
       setCopied(true);
       clearTimeout(copyTimer.current);
@@ -158,14 +252,107 @@ export default function TeamPanel({
     }
   }
 
+  // Ready flips the moment it is tapped and is put back if the server says
+  // no, so the tap never waits on a round trip to show its result.
   async function toggleReady() {
-    if (!team) return;
-    const myReady = team.members.find((m) => m.me)?.ready ?? false;
-    await run("ready", () => setTeamReady(!myReady));
+    if (!team || busy) return;
+    const next = !(team.members.find((m) => m.me)?.ready ?? false);
+    const setMyReady = (on: boolean) =>
+      setTeam((cur) =>
+        cur
+          ? {
+              ...cur,
+              members: cur.members.map((m) =>
+                m.me ? { ...m, ready: on } : m,
+              ),
+            }
+          : cur,
+      );
+    setMyReady(next);
+    setBusy("ready");
+    setError("");
+    try {
+      const res = await setTeamReady(next);
+      if (!res.ok) {
+        setMyReady(!next);
+        setError(res.error);
+        return;
+      }
+      version.current += 1;
+      noteSquad(res.team);
+      setTeam(res.team);
+      tellSquad(res.team);
+    } catch {
+      setMyReady(!next);
+      setError(
+        "Could not reach the server. Check your connection and try again.",
+      );
+    } finally {
+      setBusy("");
+    }
   }
 
+  // Disbanding or leaving shows the "no team yet" screen (Invite teammates /
+  // Join a team) at once; the request finishes in the background and puts
+  // the team back if the server says no. `busy` stays set until the server
+  // answers, so a new team cannot be created on top of a request that is
+  // still on its way.
+  async function dropTeam(
+    call: (teamId: string) => Promise<TeamResult>,
+  ) {
+    if (!team || !team.code || busy) return;
+    const before = team;
+    setError("");
+    setBusy("drop");
+    version.current += 1;
+    noteSquad(null);
+    setTeam(null);
+    tellSquad(null);
+    const restore = () => {
+      version.current += 1;
+      noteSquad(before);
+      setTeam(before);
+      tellSquad(before);
+    };
+    try {
+      const res = await call(before.id);
+      if (!res.ok) {
+        restore();
+        setError(res.error);
+      }
+    } catch {
+      restore();
+      setError(
+        "Could not reach the server. Check your connection and try again.",
+      );
+    } finally {
+      setBusy("");
+    }
+  }
+
+  // Start planning opens the planner straight away. The server still
+  // re-checks that every other member is ready; if that changed since the
+  // last poll we come straight back to Team Discussion with its reason.
   async function start() {
-    if (await run("start", startTeamPlanning)) onPlan();
+    if (busy || !team?.code) return;
+    setBusy("start");
+    setError("");
+    const check = startTeamPlanning();
+    onPlan();
+    try {
+      const res = await check;
+      if (!res.ok) {
+        squadFlash.error = res.error;
+        onPlanBack();
+      } else if (res.team) {
+        noteSquad(res.team);
+        tellSquad(res.team);
+      }
+    } catch {
+      /* stay in the planner; the ready check there is only a safety net */
+    } finally {
+      setBusy("");
+    }
   }
 
   // Only the other members ("everyone") need to be ready; the leader starts.
@@ -173,6 +360,8 @@ export default function TeamPanel({
   const readyCount = waitingOn.filter((m) => m.ready).length;
   const everyoneReady = readyCount === waitingOn.length;
   const myReady = team?.members.find((m) => m.me)?.ready ?? false;
+  // Members arrive in join order, so the first non-leader is next in line.
+  const successor = team?.members.find((m) => !m.isLeader);
 
   return (
     <div className="panel teamPanel">
@@ -274,7 +463,7 @@ export default function TeamPanel({
               <button
                 type="submit"
                 className="primary"
-                disabled={busy === "join" || code.length !== CODE_LENGTH}
+                disabled={!!busy || code.length !== CODE_LENGTH}
               >
                 {busy === "join" ? "Joining…" : "Join team"}
               </button>
@@ -286,12 +475,13 @@ export default function TeamPanel({
           <div className="teamCodeBox">
             <div>
               <span className="teamLabel">Team code</span>
-              <strong className="teamCodeText">{team.code}</strong>
+              <strong className="teamCodeText">{team.code || "······"}</strong>
             </div>
             <button
               type="button"
               className="outlineBtn small"
               aria-label="Copy team code"
+              disabled={!team.code}
               onClick={share}
             >
               {copied ? <Check size={15} /> : <Copy size={15} />}
@@ -299,8 +489,9 @@ export default function TeamPanel({
             </button>
           </div>
           <p className="planNote">
-            Share this code with your teammates. They tap “Join a team” and
-            enter it to join you.
+            {team.code
+              ? "Share this code with your teammates. They tap “Join a team” and enter it to join you."
+              : "Creating your team… your team code appears here in a moment."}
           </p>
 
           <ul className="teamMembers">
@@ -390,8 +581,7 @@ export default function TeamPanel({
                 disabled={!!busy}
                 onClick={toggleReady}
               >
-                <Check size={17} strokeWidth={3} />{" "}
-                {busy === "ready" ? "Saving…" : "Ready"}
+                <Check size={17} strokeWidth={3} /> Ready
               </button>
               <p
                 className={
@@ -418,31 +608,53 @@ export default function TeamPanel({
             {team.isLeader ? (
               <>
                 <p className="planNote teamHint">
-                  {team.members.length > 1
-                    ? "You are the team leader. You can give leadership to another player from the list above, or disband the team."
+                  {successor
+                    ? `You are the team leader. If you leave, leadership passes to ${successor.name}, the next player in line. You can also give leadership from the list above or disband the team.`
                     : "You are the team leader. Share the code above to invite teammates, or disband the team any time."}
                 </p>
-                <button
-                  type="button"
-                  className={
-                    "chip teamDanger" + (arm === "disband" ? " armed" : "")
-                  }
-                  disabled={!!busy}
-                  onClick={() =>
-                    confirmTap("disband", () => {
-                      run("disband", disbandTeam);
-                    })
-                  }
-                >
-                  <X size={14} />
-                  {arm === "disband" ? "Tap again to disband" : "Disband team"}
-                </button>
+                <div className="teamFootBtns">
+                  {successor && (
+                    <button
+                      type="button"
+                      className={
+                        "chip teamDanger" + (arm === "leave" ? " armed" : "")
+                      }
+                      disabled={!!busy}
+                      onClick={() =>
+                        confirmTap("leave", () => {
+                          dropTeam((tid) => leaveTeam(tid));
+                        })
+                      }
+                    >
+                      <X size={14} />
+                      {arm === "leave" ? "Tap again to leave" : "Leave team"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={
+                      "chip teamDanger" + (arm === "disband" ? " armed" : "")
+                    }
+                    disabled={!!busy}
+                    onClick={() =>
+                      confirmTap("disband", () => {
+                        dropTeam((tid) => disbandTeam(tid));
+                      })
+                    }
+                  >
+                    <X size={14} />
+                    {arm === "disband"
+                      ? "Tap again to disband"
+                      : "Disband team"}
+                  </button>
+                </div>
               </>
             ) : (
               <>
                 <p className="planNote teamHint">
                   You are a member of this team. The leader can give leadership
-                  to another player from the list above.
+                  to another player from the list above. If the leader leaves,
+                  the next player in line becomes leader.
                 </p>
                 <button
                   type="button"
@@ -452,7 +664,7 @@ export default function TeamPanel({
                   disabled={!!busy}
                   onClick={() =>
                     confirmTap("leave", () => {
-                      run("leave", leaveTeam);
+                      dropTeam((tid) => leaveTeam(tid));
                     })
                   }
                 >

@@ -853,6 +853,25 @@ select {
 .knowSwitch {
   margin: 0;
 }
+/* Squad Map Planner (opened from Team Discussion): a clearly visible way
+   back to the team room, unlike the plain "All tools" back link. */
+.exitSquadBtn {
+  width: fit-content;
+  min-height: 38px;
+  padding: 0 14px 0 11px;
+  border: 1px solid color-mix(in srgb, var(--primary) 45%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--accent-ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+.exitSquadBtn:hover,
+.exitSquadBtn:focus-visible {
+  border-color: var(--accent-ink);
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+  color: var(--accent-ink);
+}
 .planNote {
   margin: -4px 0 0;
   color: var(--muted);
@@ -1362,8 +1381,10 @@ select {
 .fsChatPanel {
   padding: 0;
 }
-.fsChatPanel .chatPanel {
+.fsChatPanel .chatPanel,
+.fsChatPanel .chatPanel.compact {
   margin-top: 0;
+  padding: 10px 14px 12px;
   background: transparent;
   border: 0;
   box-shadow: none;
@@ -1376,6 +1397,24 @@ select {
 }
 .fsChatPanel .chatPanel.compact .teamCount {
   display: inline;
+}
+/* Fullscreen chat panel: voice controls sit above chat with no inner card
+   chrome, and the long explanatory note is hidden to save height. */
+.fsChatPanel .voicePanel {
+  margin: 0;
+  padding: 10px 14px;
+  row-gap: 10px;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
+.fsChatPanel .voicePanel .voiceNote {
+  display: none;
+}
+.fsChatPanel .voicePanel.compact .chatLive {
+  margin-left: 0;
 }
 .mapHistory button:disabled {
   opacity: 0.4;
@@ -2162,6 +2201,12 @@ select {
   flex: 1 1 220px;
   margin: 0;
 }
+/* Leader footer buttons (Leave team + Disband team) wrap cleanly on phones. */
+.teamFootBtns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 /* Squad roster shown on the Map Planner (who joined from Team Discussion). */
 .squadBox {
   margin: 12px 0 4px;
@@ -2327,6 +2372,11 @@ select {
   overflow: hidden;
   border-radius: 12px;
   background: #000;
+  /* Taps and double taps on the picture drive the player, so the browser
+     must not turn a double tap into a page zoom or select anything. */
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
 }
 .replayStage video {
   display: block;
@@ -2347,24 +2397,108 @@ select {
   height: auto;
   border-radius: 0;
 }
-/* Replay Review: own playback bar for the device video. The browser's
-   native controls are not used, so phones no longer keep a big play/pause
-   icon in the middle of a paused video on top of the drawings. Normal mode:
-   a strip under the video. Fullscreen: it floats at the bottom of the video
-   area, just above the tools sheet. */
-.vCtl {
-  position: relative;
+/* Replay Review: YouTube-style player chrome for the device video. The
+   browser's own controls are not used. While nothing is picked on the frame
+   the picture behaves like a YouTube player: a big play button in the middle
+   while paused, a gradient overlay along the bottom with the red progress
+   bar and the controls row, and controls that fade out by themselves after a
+   few seconds of playing (pausing brings them back). While a drawing tool is
+   picked the overlay stays above the annotation layer, and the chevron
+   button puts it away completely, leaving the small "Show controls" pill. */
+.vChrome {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 520;
+  padding: 48px 12px 8px;
+  background: linear-gradient(
+    to top,
+    #000000e0 0%,
+    #000000b0 34%,
+    #0000004d 68%,
+    transparent 100%
+  );
+  color: #fff;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.22s ease, visibility 0s linear 0.22s;
+  touch-action: manipulation;
+}
+.vChrome.on {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity 0.18s ease;
+}
+/* Progress bar: a thin track whose red fill follows --p (written straight to
+   the element on each timeupdate by syncTime), widens on hover / focus /
+   drag, and carries a round knob like YouTube's. */
+.vProg {
+  --p: 0%;
+  position: relative;
+  height: 24px;
+  margin: 0 2px 2px;
+  cursor: pointer;
+  touch-action: none;
+  outline: none;
+}
+.vProg[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.6;
+}
+.vProg .vTrack {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 2px;
+  background: #ffffff45;
+  overflow: hidden;
+  transition: height 0.12s ease, margin-top 0.12s ease;
+}
+.vProg .vFill {
+  display: block;
+  width: var(--p);
+  height: 100%;
+  border-radius: 2px;
+  background: #ff0033;
+}
+.vProg .vKnob {
+  position: absolute;
+  top: 50%;
+  left: var(--p);
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ff0033;
+  transform: translate(-50%, -50%) scale(1);
+  transition: transform 0.12s ease;
+  pointer-events: none;
+}
+.vProg:hover .vTrack,
+.vProg:active .vTrack,
+.vProg:focus-visible .vTrack {
+  height: 6px;
+  margin-top: -3px;
+}
+.vProg:hover .vKnob,
+.vProg:active .vKnob,
+.vProg:focus-visible .vKnob {
+  transform: translate(-50%, -50%) scale(1.35);
+}
+.vProg:focus-visible .vTrack {
+  box-shadow: 0 0 0 2px #ffffff8c;
+}
+.vRow {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  margin-top: 8px;
-  border-radius: 12px;
-  background: var(--chrome);
-  border: 1px solid var(--line);
+  gap: 4px;
 }
-.vCtl .vPlay {
+.vRow .vBtn {
   flex: 0 0 auto;
   width: 40px;
   height: 40px;
@@ -2372,76 +2506,152 @@ select {
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 10px;
-  background: var(--primary);
-  color: var(--on-primary);
+  border-radius: 50%;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
 }
-.vCtl .vPlay:hover,
-.vCtl .vPlay:focus-visible {
-  filter: brightness(1.08);
+.vRow .vBtn:hover,
+.vRow .vBtn:focus-visible {
+  background: #ffffff26;
 }
-.vCtl .vRot {
+.vRow .vTime {
   flex: 0 0 auto;
-  width: 38px;
-  height: 38px;
+  margin-left: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: #fff;
+  text-shadow: 0 1px 2px #00000099;
+}
+.vRow .vGap {
+  flex: 1 1 auto;
+}
+/* Big centre play button shown while paused (and while no drawing tool is
+   picked, so it never sits on the frame while annotating). */
+.vBigPlay {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 521;
+  transform: translate(-50%, -50%);
+  width: 68px;
+  height: 68px;
   padding: 0;
   display: grid;
   place-items: center;
-  border-radius: 10px;
-  background: transparent;
-  border: 1px solid var(--line);
-  color: var(--foreground);
-}
-.vCtl .vRot:hover,
-.vCtl .vRot:focus-visible {
-  color: var(--accent-ink);
-  border-color: var(--accent-ink);
-}
-.vCtl .vSeek {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 28px;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--primary);
+  border: 0;
+  border-radius: 50%;
+  background: #00000080;
+  color: #fff;
   cursor: pointer;
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+  transition: background 0.15s ease, transform 0.15s ease;
 }
-.vCtl .vSeek:disabled {
-  opacity: 0.5;
-  cursor: default;
+.vBigPlay:hover,
+.vBigPlay:focus-visible {
+  background: #ff0033;
+  transform: translate(-50%, -50%) scale(1.06);
 }
-.vCtl .vTime {
-  flex: 0 0 auto;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
+/* Double-tap seek flash: a short round badge on the side that was tapped
+   ("10 seconds" with double arrows) that fades out on its own. */
+.vNudge {
+  position: absolute;
+  top: 50%;
+  z-index: 522;
+  width: 98px;
+  height: 98px;
+  margin-top: -49px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border-radius: 50%;
+  background: #000000a6;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.15;
+  text-align: center;
   white-space: nowrap;
-  color: var(--muted);
+  pointer-events: none;
+  animation: vNudge 0.8s ease forwards;
 }
-.replayStage .replayWrap video {
-  cursor: pointer;
+.vNudge.back {
+  left: 7%;
 }
-.stage.isFull .vCtl,
-.stage:fullscreen .vCtl {
+.vNudge.fwd {
+  right: 7%;
+}
+@keyframes vNudge {
+  0% {
+    opacity: 0;
+    transform: scale(0.88);
+  }
+  18% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+}
+/* Small pill left at the bottom of the picture when the controls are put
+   away (with the chevron button, or automatically while a drawing tool is
+   picked and the video plays). */
+.vCtlShow {
   position: absolute;
   left: 50%;
-  bottom: 10px;
+  bottom: 12px;
+  z-index: 520;
   transform: translateX(-50%);
-  width: min(680px, calc(100% - 20px));
-  margin: 0;
-  background: #0b0d12cc;
-  border-color: #ffffff26;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid #ffffff33;
+  background: #0b0d12b3;
+  color: #e7e9ee;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  opacity: 0.88;
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
 }
-.stage.isFull .vCtl .vTime,
-.stage:fullscreen .vCtl .vTime {
-  color: #e7e9ee;
+.vCtlShow:hover,
+.vCtlShow:focus-visible {
+  opacity: 1;
+  color: #fff;
+  border-color: #ffffff66;
 }
-.stage.isFull .vCtl .vRot,
-.stage:fullscreen .vCtl .vRot {
-  color: #e7e9ee;
-  border-color: #ffffff33;
-  background: #ffffff12;
+/* Wide fullscreen: keep the player controls clear of the fixed drawing-tool
+   strip on the left edge (it ends at 60px and sits above the video). */
+@media (min-width: 768px) {
+  .stage.isFull .vChrome,
+  .stage:fullscreen .vChrome {
+    padding-left: 72px;
+  }
+  .stage.isFull .vCtlShow,
+  .stage:fullscreen .vCtlShow {
+    left: calc(50% + 30px);
+  }
+}
+.replayStage .replayWrap video {
+  cursor: pointer;
 }
 .replayEmpty {
   display: grid;
@@ -2728,31 +2938,6 @@ aside .themePick {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
-.voiceJoin,
-.voiceLeave {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  height: 44px;
-  padding-inline: 15px;
-  border-radius: 10px;
-  white-space: nowrap;
-}
-.voiceJoin:disabled,
-.voiceJoin:disabled:hover {
-  background: var(--primary);
-  color: var(--on-primary);
-}
-.voiceBtn,
-.voiceLeave {
-  border: 1px solid var(--line);
-  background: color-mix(in srgb, var(--background) 60%, transparent);
-  color: var(--foreground);
-  font-size: 13px;
-  font-weight: 600;
-}
 .voiceBtn {
   display: inline-flex;
   align-items: center;
@@ -2760,7 +2945,16 @@ aside .themePick {
   min-width: 0;
   height: 44px;
   padding: 0 8px 0 10px;
+  border: 1px solid var(--line);
   border-radius: 10px;
+  background: color-mix(in srgb, var(--background) 60%, transparent);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+.voiceBtn:disabled {
+  opacity: 0.65;
+  cursor: default;
 }
 .voiceBtn svg {
   flex: none;
@@ -2800,16 +2994,6 @@ aside .themePick {
 }
 .voiceBtn.off .voiceState {
   background: #dc2626;
-}
-.voiceLeave {
-  color: #f87171;
-  margin-left: 0;
-}
-.voiceLeave:hover,
-.voiceLeave:focus-visible {
-  border-color: color-mix(in srgb, #f87171 55%, transparent);
-  background: color-mix(in srgb, #f87171 14%, transparent);
-  color: #f87171;
 }
 @media (max-width: 350px) {
   .voiceCtl {
@@ -2905,31 +3089,6 @@ aside .themePick {
   color: #f87171;
   font-size: 13px;
 }
-/* Inside the fullscreen planner's squad chat panel: no card chrome, and the
-   long explanation is hidden so the buttons stay at the top. */
-.fsChatPanel .voicePanel {
-  margin: 0;
-  padding: 10px 14px;
-  row-gap: 10px;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-  box-shadow: none;
-}
-.fsChatPanel .voicePanel .voiceNote {
-  display: none;
-}
-.fsChatPanel .voicePanel .voiceJoin {
-  height: 40px;
-}
-.fsChatPanel .voicePanel.compact .chatLive {
-  margin-left: 0;
-}
-.fsChatPanel .voicePanel + .chatPanel {
-  padding: 10px 14px 12px;
-}
-
 /* Info pages (About, Terms & Conditions, Privacy Policy) */
 .legal {
   max-width: 760px;

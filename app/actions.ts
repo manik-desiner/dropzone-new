@@ -394,6 +394,45 @@ export async function getTeam(): Promise<TeamRow | null> {
   return me ? teamFor(me.id) : null;
 }
 
+// The next player in line for leadership: whoever joined earliest after the
+// current leader (or the earliest remaining member if leadership was handed
+// over manually). `teamFor` uses this same joinedAt + id order.
+async function nextMember(teamId: string, excludeUserId: string) {
+  const rows = await db
+    .select({ userId: teamMembers.userId })
+    .from(teamMembers)
+    .where(eq(teamMembers.teamId, teamId))
+    .orderBy(asc(teamMembers.joinedAt), asc(teamMembers.id));
+  return rows.find((r) => r.userId !== excludeUserId)?.userId ?? null;
+}
+
+// Called when the leader leaves the squad Map Planner or Team Discussion.
+// Leadership moves to the next member in line; the former leader stays in the
+// team as a regular member. A solo leader keeps the team so they can return.
+export async function handOverSquadLeadership(): Promise<TeamResult> {
+  const me = await viewer();
+  if (!me) return { ok: false, error: "Log in first." };
+  const m = await membership(me.id);
+  if (!m) return { ok: true, team: null };
+  if (m.leaderId !== me.id) return { ok: true, team: await teamFor(me.id) };
+  const next = await nextMember(m.teamId, me.id);
+  if (!next) return { ok: true, team: await teamFor(me.id) };
+  await db.transaction(async (tx) => {
+    await tx
+      .update(teams)
+      .set({ leaderId: next })
+      .where(and(eq(teams.id, m.teamId), eq(teams.leaderId, me.id)));
+    // The new leader does not mark ready; clear any earlier ready flag.
+    await tx
+      .update(teamMembers)
+      .set({ ready: false })
+      .where(
+        and(eq(teamMembers.teamId, m.teamId), eq(teamMembers.userId, next)),
+      );
+  });
+  return { ok: true, team: await teamFor(me.id) };
+}
+
 // Non-leader members mark themselves ready (or not) while waiting for the
 // leader to start the squad planner. The leader's own row is never counted.
 export async function setTeamReady(ready: boolean): Promise<TeamResult> {
@@ -444,20 +483,35 @@ export async function startTeamPlanning(): Promise<TeamResult> {
 export async function createTeam(): Promise<TeamResult> {
   const me = await viewer();
   if (!me) return { ok: false, error: "Log in first to create a team." };
-  const existing = await teamFor(me.id);
-  if (existing) return { ok: true, team: existing };
+  // A light membership check first: the common case (not in a team yet)
+  // skips loading the full roster.
+  if (await membership(me.id)) return { ok: true, team: await teamFor(me.id) };
   for (let attempt = 0; attempt < 8; attempt++) {
     const code = teamCode();
     try {
-      await db.transaction(async (tx) => {
-        const [t] = await tx
+      const t = await db.transaction(async (tx) => {
+        const [row] = await tx
           .insert(teams)
           .values({ code, leaderId: me.id })
-          .returning({ id: teams.id });
+          .returning({ id: teams.id, code: teams.code });
         await tx
           .insert(teamMembers)
-          .values({ teamId: t.id, userId: me.id, name: me.name });
+          .values({ teamId: row.id, userId: me.id, name: me.name });
+        return row;
       });
+      // The player who just created the team is its only member, so the
+      // answer needs no further reads.
+      return {
+        ok: true,
+        team: {
+          id: t.id,
+          code: t.code,
+          isLeader: true,
+          members: [
+            { id: me.id, name: me.name, isLeader: true, me: true, ready: false },
+          ],
+        },
+      };
     } catch (e) {
       // Code already taken (or the player joined elsewhere at the same
       // moment): try another code; if they are in a team, return it below.
@@ -514,32 +568,72 @@ export async function joinTeam(raw: string): Promise<TeamResult> {
   return { ok: true, team: joined };
 }
 
-// A member leaves. The leader has to hand over leadership or disband instead.
-export async function leaveTeam(): Promise<TeamResult> {
+// A member leaves. If the leader leaves, the earliest-joined remaining member
+// becomes leader automatically. A solo leader must disband instead.
+// `expectedTeamId` (the team the button was pressed on) makes sure a request
+// that arrives late never removes the player from a newer team they already
+// created or joined in the meantime.
+export async function leaveTeam(expectedTeamId?: string): Promise<TeamResult> {
   const me = await viewer();
   if (!me) return { ok: false, error: "Log in first." };
   const m = await membership(me.id);
   if (!m) return { ok: true, team: null };
-  if (m.leaderId === me.id)
-    return {
-      ok: false,
-      error:
-        "You are the team leader. Make another player leader first, or disband the team.",
-    };
+  if (
+    typeof expectedTeamId === "string" &&
+    expectedTeamId &&
+    m.teamId !== expectedTeamId
+  )
+    return { ok: true, team: await teamFor(me.id) };
+  if (m.leaderId === me.id) {
+    const next = await nextMember(m.teamId, me.id);
+    if (!next)
+      return {
+        ok: false,
+        error: "You are the only player on this team. Disband the team instead.",
+      };
+    await db.transaction(async (tx) => {
+      await tx
+        .update(teams)
+        .set({ leaderId: next })
+        .where(and(eq(teams.id, m.teamId), eq(teams.leaderId, me.id)));
+      await tx
+        .update(teamMembers)
+        .set({ ready: false })
+        .where(
+          and(eq(teamMembers.teamId, m.teamId), eq(teamMembers.userId, next)),
+        );
+      await tx.delete(teamMembers).where(eq(teamMembers.userId, me.id));
+    });
+    return { ok: true, team: null };
+  }
   await db.delete(teamMembers).where(eq(teamMembers.userId, me.id));
   return { ok: true, team: null };
 }
 
-// The leader disbands the team: every member is removed.
-export async function disbandTeam(): Promise<TeamResult> {
+// The leader disbands the team: every member is removed, along with the
+// team's chat and shared planner log. Like leaveTeam, `expectedTeamId` keeps
+// a late request from disbanding a newer team the leader already created.
+export async function disbandTeam(expectedTeamId?: string): Promise<TeamResult> {
   const me = await viewer();
   if (!me) return { ok: false, error: "Log in first." };
   const m = await membership(me.id);
   if (!m) return { ok: true, team: null };
   if (m.leaderId !== me.id)
     return { ok: false, error: "Only the team leader can disband the team." };
-  await db.delete(teamMembers).where(eq(teamMembers.teamId, m.teamId));
-  await db.delete(teams).where(eq(teams.id, m.teamId));
+  if (
+    typeof expectedTeamId === "string" &&
+    expectedTeamId &&
+    m.teamId !== expectedTeamId
+  )
+    return { ok: true, team: await teamFor(me.id) };
+  // Remove everything that belonged to the team in one go: its members, its
+  // chat, its shared planner log and the team itself.
+  await db.transaction(async (tx) => {
+    await tx.delete(messages).where(eq(messages.teamId, m.teamId));
+    await tx.delete(teamPlanOps).where(eq(teamPlanOps.teamId, m.teamId));
+    await tx.delete(teamMembers).where(eq(teamMembers.teamId, m.teamId));
+    await tx.delete(teams).where(eq(teams.id, m.teamId));
+  });
   return { ok: true, team: null };
 }
 

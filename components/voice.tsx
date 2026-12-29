@@ -12,12 +12,12 @@ import {
   AudioLines,
   Mic,
   MicOff,
-  PhoneOff,
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { getTeam } from "@/app/actions";
-import { setMicrophoneMuted, setSpeakerMuted } from "@/lib/voice-media";
+import { getTeam, type TeamRow } from "@/app/actions";
+import { noteSquad, teamFromEvent } from "@/lib/squadState";
+import { setSpeakerOutput } from "@/lib/voice-media";
 
 // Squad voice: live audio between the members of the player's team, like a
 // small Discord voice channel. Each browser captures the microphone and opens
@@ -40,13 +40,12 @@ type Ctx = {
   inTeam: boolean;
   status: "idle" | "joining" | "live";
   error: string;
-  muted: boolean;
-  deafened: boolean;
+  micOn: boolean;
+  speakerOn: boolean;
+  micStarting: boolean;
   buddies: VoiceBuddy[];
-  join: () => void;
-  leave: () => void;
-  toggleMute: () => void;
-  toggleDeafen: () => void;
+  toggleMic: () => void;
+  toggleSpeaker: () => void;
 };
 
 const VoiceContext = createContext<Ctx | null>(null);
@@ -70,11 +69,40 @@ type PeerConn = {
   audio: HTMLAudioElement;
   pending: RTCIceCandidateInit[];
   remoteSet: boolean;
+  remoteStream: MediaStream | null;
 };
 
-type Session = { team: string; peer: string; stream: MediaStream };
+// stream is null while the mic is off: turning the mic off releases the
+// capture tracks instead of merely silencing them.
+type Session = { team: string; peer: string; stream: MediaStream | null };
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+function stopStream(stream: MediaStream | null) {
+  stream?.getTracks().forEach((t) => t.stop());
+}
+
+function micErrorMessage(e: unknown): string {
+  const name = (e as { name?: string })?.name ?? "";
+  if (name === "NotAllowedError" || name === "SecurityError")
+    return "Microphone access was blocked. Allow the microphone for this site in your browser and tap Mic again.";
+  if (name === "NotFoundError")
+    return "No microphone was found. Plug one in or check your device settings and tap Mic again.";
+  return "Could not turn the microphone on. Check your device settings and tap Mic again.";
+}
+
+// Every peer connection carries exactly one audio transceiver. The sender is
+// kept even while the mic is off (sender.track is null), so turning the mic
+// back on can swap in the new capture track without renegotiating.
+function audioSender(pc: RTCPeerConnection): RTCRtpSender | null {
+  const tx = pc
+    .getTransceivers()
+    .find(
+      (t) =>
+        t.sender.track?.kind === "audio" || t.receiver.track.kind === "audio",
+    );
+  return tx?.sender ?? null;
+}
 
 function randomId() {
   const bytes = new Uint8Array(12);
@@ -109,12 +137,14 @@ export function VoiceProvider({
   const [inTeam, setInTeam] = useState(false);
   const [status, setStatus] = useState<"idle" | "joining" | "live">("idle");
   const [error, setError] = useState("");
-  const [muted, setMuted] = useState(false);
-  const [deafened, setDeafened] = useState(false);
+  const [micOn, setMicOnState] = useState(false);
+  const [speakerOn, setSpeakerOnState] = useState(false);
+  const [micStarting, setMicStarting] = useState(false);
   const [buddies, setBuddies] = useState<VoiceBuddy[]>([]);
   const statusRef = useRef<"idle" | "joining" | "live">("idle");
-  const mutedRef = useRef(false);
-  const deafenedRef = useRef(false);
+  const micOnRef = useRef(false);
+  const speakerOnRef = useRef(false);
+  const micBusyRef = useRef(false);
   const session = useRef<Session | null>(null);
   const conns = useRef(new Map<string, PeerConn>());
   const earlyIce = useRef(new Map<string, RTCIceCandidateInit[]>());
@@ -165,7 +195,7 @@ export function VoiceProvider({
     } catch {
       /* already closed */
     }
-    c.audio.srcObject = null;
+    setSpeakerOutput(c.audio, null, false);
     c.audio.remove();
   }, []);
 
@@ -182,13 +212,15 @@ export function VoiceProvider({
       }
       for (const pid of [...conns.current.keys()]) closeConn(pid);
       earlyIce.current.clear();
-      s?.stream.getTracks().forEach((t) => t.stop());
+      stopStream(s?.stream ?? null);
       peersRef.current.clear();
       syncBuddies();
-      mutedRef.current = false;
-      deafenedRef.current = false;
-      setMuted(false);
-      setDeafened(false);
+      micBusyRef.current = false;
+      setMicStarting(false);
+      micOnRef.current = false;
+      speakerOnRef.current = false;
+      setMicOnState(false);
+      setSpeakerOnState(false);
       setPhase("idle");
       setError(message);
     },
@@ -198,15 +230,27 @@ export function VoiceProvider({
   const makeConn = useCallback((pid: string) => {
     const s = session.current!;
     const pc = new RTCPeerConnection(RTC_CONFIG);
-    for (const t of s.stream.getTracks()) pc.addTrack(t, s.stream);
+    const track = s.stream?.getAudioTracks()[0];
+    if (track && s.stream) {
+      pc.addTrack(track, s.stream);
+    } else {
+      // Listening without a mic still needs a sending transceiver, so the
+      // mic can be switched on later with replaceTrack and no renegotiation.
+      pc.addTransceiver("audio", { direction: "sendrecv" });
+    }
     const audio = document.createElement("audio");
     audio.autoplay = true;
     audio.setAttribute("playsinline", "");
-    setSpeakerMuted(audio, deafenedRef.current);
     audio.style.display = "none";
     audio.dataset.voicePeer = pid;
     document.body.appendChild(audio);
-    const conn: PeerConn = { pc, audio, pending: [], remoteSet: false };
+    const conn: PeerConn = {
+      pc,
+      audio,
+      pending: [],
+      remoteSet: false,
+      remoteStream: null,
+    };
     conns.current.set(pid, conn);
     pc.onicecandidate = (e) => {
       if (!e.candidate || conns.current.get(pid) !== conn) return;
@@ -221,13 +265,17 @@ export function VoiceProvider({
     };
     pc.ontrack = (e) => {
       const stream = e.streams[0] ?? new MediaStream([e.track]);
-      if (audio.srcObject !== stream) audio.srcObject = stream;
-      // Re-apply the current speaker choice: a teammate's audio may arrive
-      // after the listener already switched their speaker off (or back on).
-      setSpeakerMuted(audio, deafenedRef.current);
-      void audio.play().catch(() => {
-        if (!deafenedRef.current) setError(AUDIO_BLOCKED);
-      });
+      conn.remoteStream = stream;
+      // Teammate audio can arrive after the listener turned their speaker
+      // off: keep the stream ready, but do not attach or play it until the
+      // speaker is switched back on.
+      if (!speakerOnRef.current) return;
+      const playing = setSpeakerOutput(audio, stream, true);
+      if (playing) {
+        void playing.catch(() => {
+          if (speakerOnRef.current) setError(AUDIO_BLOCKED);
+        });
+      }
     };
     pc.onconnectionstatechange = () => {
       if (conns.current.get(pid) !== conn) return;
@@ -374,7 +422,7 @@ export function VoiceProvider({
           fails += 1;
           if (fails >= 8) {
             stopLocal(
-              "Squad voice lost its connection. Tap Join voice to reconnect.",
+              "Squad voice lost its connection. Tap Mic or Speaker to start again.",
             );
             return;
           }
@@ -384,7 +432,7 @@ export function VoiceProvider({
         if (run !== runRef.current || !session.current) return;
         if (!res.ok) {
           stopLocal(
-            "Squad voice ended. Tap Join voice to reconnect.",
+            "Squad voice ended. Tap Mic or Speaker to start again.",
           );
           return;
         }
@@ -408,9 +456,187 @@ export function VoiceProvider({
     [handleEvent, stopLocal],
   );
 
-  const join = useCallback(() => {
-    if (statusRef.current !== "idle" || !userIdRef.current) return;
-    setError("");
+  const sendState = useCallback(
+    (s: Session, mic: boolean, speaker: boolean) => {
+      void signal({
+        action: "state",
+        team: s.team,
+        peer: s.peer,
+        muted: !mic,
+        deafened: !speaker,
+      }).catch(() => {});
+    },
+    [],
+  );
+
+  // Mic and Speaker are the only call controls. Either one starts squad voice
+  // when idle (Mic joins with both on; Speaker joins as a listener), and each
+  // one actually stops its own capture/playback when switched off. Switching
+  // both off leaves the channel.
+  const startVoice = useCallback(
+    (withMic: boolean, withSpeaker: boolean) => {
+      if (statusRef.current !== "idle" || !userIdRef.current) return;
+      setError("");
+      if (
+        withMic &&
+        (typeof navigator === "undefined" ||
+          !navigator.mediaDevices?.getUserMedia)
+      ) {
+        setError(
+          "Voice needs a microphone and a secure (https) connection. Open the app over https and try again.",
+        );
+        return;
+      }
+      const run = ++runRef.current;
+      setPhase("joining");
+      void (async () => {
+        let stream: MediaStream | null = null;
+        if (withMic) {
+          try {
+            // Asked for straight from the tap so the browser shows the
+            // microphone permission prompt and allows incoming audio to play.
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+              },
+            });
+          } catch (e) {
+            if (run !== runRef.current) return;
+            setPhase("idle");
+            setError(micErrorMessage(e));
+            return;
+          }
+          if (run !== runRef.current) {
+            stopStream(stream);
+            return;
+          }
+        }
+        try {
+          const team = await getTeam();
+          if (run !== runRef.current) {
+            stopStream(stream);
+            return;
+          }
+          if (!team) {
+            stopStream(stream);
+            setPhase("idle");
+            setError("Join a squad first to use squad voice.");
+            return;
+          }
+          const peer = randomId();
+          const res = await signal({
+            action: "join",
+            team: team.id,
+            peer,
+            muted: !withMic,
+            deafened: !withSpeaker,
+          });
+          if (run !== runRef.current) {
+            stopStream(stream);
+            if (res.ok) {
+              void signal(
+                { action: "leave", team: team.id, peer },
+                true,
+              ).catch(() => {});
+            }
+            return;
+          }
+          if (!res.ok) {
+            stopStream(stream);
+            setPhase("idle");
+            setError(res.error || "Could not start squad voice.");
+            return;
+          }
+          session.current = { team: team.id, peer, stream };
+          micOnRef.current = withMic;
+          speakerOnRef.current = withSpeaker;
+          setMicOnState(withMic);
+          setSpeakerOnState(withSpeaker);
+          cursor.current = Number(res.cursor) || 0;
+          peersRef.current.clear();
+          for (const pid of [...conns.current.keys()]) closeConn(pid);
+          const others = (res.peers ?? []) as {
+            id: string;
+            name: string;
+            muted: boolean;
+            deafened: boolean;
+          }[];
+          for (const p of others) {
+            addBuddy(p.id, "connecting", p.name, p.muted, p.deafened);
+          }
+          // The newcomer introduces itself: one offer to every member already
+          // in the voice channel. They answer and both sides start sending
+          // audio; a listener's audio m-line is recvonly until its mic is on.
+          for (const p of others) {
+            const conn = makeConn(p.id);
+            try {
+              const offer = await conn.pc.createOffer();
+              await conn.pc.setLocalDescription(offer);
+              await signal({
+                action: "send",
+                team: team.id,
+                peer,
+                to: p.id,
+                kind: "offer",
+                data: { type: offer.type, sdp: offer.sdp },
+              });
+            } catch {
+              /* that teammate will show as "connecting…" until they rejoin */
+            }
+            if (run !== runRef.current) return;
+          }
+          if (run !== runRef.current || !session.current) return;
+          setPhase("live");
+          void pollLoop(run);
+        } catch {
+          stopStream(stream);
+          if (run !== runRef.current) return;
+          stopLocal(
+            "Could not reach squad voice. Check your connection and try again.",
+          );
+        }
+      })();
+    },
+    [addBuddy, closeConn, makeConn, pollLoop, setPhase, stopLocal],
+  );
+
+  const toggleMic = useCallback(() => {
+    if (statusRef.current === "joining" || micBusyRef.current) return;
+    if (statusRef.current === "idle") {
+      startVoice(true, true);
+      return;
+    }
+    const s = session.current;
+    if (!s) return;
+
+    if (micOnRef.current) {
+      // Turn the mic off for real: detach the capture track from every peer
+      // sender, then stop it so the browser releases the microphone.
+      const outgoing = s.stream;
+      s.stream = null;
+      micOnRef.current = false;
+      setMicOnState(false);
+      for (const c of conns.current.values()) {
+        const sender = audioSender(c.pc);
+        if (!sender) continue;
+        try {
+          void sender.replaceTrack(null).catch(() => {});
+        } catch {
+          /* the connection is closing */
+        }
+      }
+      stopStream(outgoing);
+      setError("");
+      if (!speakerOnRef.current) {
+        stopLocal();
+        return;
+      }
+      sendState(s, false, true);
+      return;
+    }
+
     if (
       typeof navigator === "undefined" ||
       !navigator.mediaDevices?.getUserMedia
@@ -420,12 +646,12 @@ export function VoiceProvider({
       );
       return;
     }
-    setPhase("joining");
+    const run = runRef.current;
+    micBusyRef.current = true;
+    setMicStarting(true);
     void (async () => {
       let stream: MediaStream;
       try {
-        // Asked for straight from the tap so the browser shows the
-        // microphone permission prompt and allows the incoming audio to play.
         stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: true,
@@ -434,158 +660,101 @@ export function VoiceProvider({
           },
         });
       } catch (e) {
-        setPhase("idle");
-        const name = (e as { name?: string })?.name ?? "";
-        setError(
-          name === "NotAllowedError" || name === "SecurityError"
-            ? "Microphone access was blocked. Allow the microphone for this site in your browser and tap Join voice again."
-            : name === "NotFoundError"
-              ? "No microphone was found. Plug one in or check your device settings and try again."
-              : "Could not start the microphone. Check your device settings and try again.",
-        );
+        if (run === runRef.current && session.current === s) {
+          micBusyRef.current = false;
+          setMicStarting(false);
+          setError(micErrorMessage(e));
+        }
         return;
       }
-      const stop = () => stream.getTracks().forEach((t) => t.stop());
-      try {
-        const team = await getTeam();
-        if (!team) {
-          stop();
-          setPhase("idle");
-          setError("Join a squad first to use squad voice.");
-          return;
-        }
-        // The mic / speaker choices made before joining decide how the call
-        // starts. A player can join with their mic already off, for example.
-        const startMuted = mutedRef.current;
-        const startDeafened = deafenedRef.current;
-        const peer = randomId();
-        const res = await signal({
-          action: "join",
-          team: team.id,
-          peer,
-          muted: startMuted,
-          deafened: startDeafened,
-        });
-        if (!res.ok) {
-          stop();
-          setPhase("idle");
-          setError(res.error || "Could not join squad voice.");
-          return;
-        }
-        // A toggle may have been tapped while the join request was in flight,
-        // so apply the latest choice to the real microphone before building
-        // the peer connections and tell the squad if the call's start state
-        // needs correcting.
-        const nowMuted = mutedRef.current;
-        const nowDeafened = deafenedRef.current;
-        const run = ++runRef.current;
-        session.current = { team: team.id, peer, stream };
-        cursor.current = Number(res.cursor) || 0;
-        setMicrophoneMuted(stream, nowMuted);
-        if (nowMuted !== startMuted || nowDeafened !== startDeafened) {
-          void signal({
-            action: "state",
-            team: team.id,
-            peer,
-            muted: nowMuted,
-            deafened: nowDeafened,
-          }).catch(() => {});
-        }
-        peersRef.current.clear();
-        for (const pid of [...conns.current.keys()]) closeConn(pid);
-        const others = (res.peers ?? []) as {
-          id: string;
-          name: string;
-          muted: boolean;
-          deafened: boolean;
-        }[];
-        for (const p of others) {
-          addBuddy(p.id, "connecting", p.name, p.muted, p.deafened);
-        }
-        // The newcomer introduces itself: one offer to every member already
-        // in the voice channel. They answer and both sides start sending audio.
-        for (const p of others) {
-          const conn = makeConn(p.id);
-          try {
-            const offer = await conn.pc.createOffer();
-            await conn.pc.setLocalDescription(offer);
-            await signal({
-              action: "send",
-              team: team.id,
-              peer,
-              to: p.id,
-              kind: "offer",
-              data: { type: offer.type, sdp: offer.sdp },
-            });
-          } catch {
-            /* that teammate will show as "connecting…" until they rejoin */
-          }
-          if (run !== runRef.current) return;
-        }
-        setPhase("live");
-        void pollLoop(run);
-      } catch {
-        stop();
-        setPhase("idle");
-        setError(
-          "Could not reach squad voice. Check your connection and try again.",
-        );
+      if (run !== runRef.current || session.current !== s) {
+        stopStream(stream);
+        return;
       }
+      const track = stream.getAudioTracks()[0];
+      if (!track) {
+        stopStream(stream);
+        micBusyRef.current = false;
+        setMicStarting(false);
+        setError("Could not turn the microphone on. Check your device settings and tap Mic again.");
+        return;
+      }
+      try {
+        // Existing connections stay up: swap the fresh capture track into
+        // every audio sender, then declare the mic on.
+        await Promise.all(
+          [...conns.current.values()].map(async (c) => {
+            const sender = audioSender(c.pc);
+            if (sender) await sender.replaceTrack(track);
+          }),
+        );
+      } catch {
+        stopStream(stream);
+        if (run === runRef.current && session.current === s) {
+          micBusyRef.current = false;
+          setMicStarting(false);
+          setError(
+            "Could not turn the microphone on. Check your device settings and tap Mic again.",
+          );
+        }
+        return;
+      }
+      if (run !== runRef.current || session.current !== s) {
+        stopStream(stream);
+        return;
+      }
+      s.stream = stream;
+      micOnRef.current = true;
+      setMicOnState(true);
+      micBusyRef.current = false;
+      setMicStarting(false);
+      setError("");
+      sendState(s, true, speakerOnRef.current);
     })();
-  }, [addBuddy, closeConn, makeConn, pollLoop, setPhase]);
+  }, [sendState, startVoice, stopLocal]);
 
-  const leave = useCallback(() => {
-    stopLocal();
-  }, [stopLocal]);
-
-  // Mic / speaker toggles work before joining too: they set how the call will
-  // start. During a call they also change the live microphone and audio.
-  const toggleMute = useCallback(() => {
-    const next = !mutedRef.current;
-    mutedRef.current = next;
-    setMuted(next);
+  const toggleSpeaker = useCallback(() => {
+    if (statusRef.current === "joining") return;
+    if (statusRef.current === "idle") {
+      // Speaker alone starts a listen-only session; the mic stays off.
+      startVoice(false, true);
+      return;
+    }
     const s = session.current;
     if (!s) return;
-    // Every connection sends this same local audio track, so disabling it
-    // stops outgoing voice to the whole squad; re-enabling restores it.
-    setMicrophoneMuted(s.stream, next);
-    void signal({
-      action: "state",
-      team: s.team,
-      peer: s.peer,
-      muted: next,
-      deafened: deafenedRef.current,
-    }).catch(() => {});
-  }, []);
-
-  const toggleDeafen = useCallback(() => {
-    const next = !deafenedRef.current;
-    deafenedRef.current = next;
-    setDeafened(next);
-    if (next) setError((prev) => (prev === AUDIO_BLOCKED ? "" : prev));
-    const s = session.current;
-    if (!s) return;
-    for (const c of conns.current.values()) {
-      setSpeakerMuted(c.audio, next);
-      // Turning the speaker back on is a user tap, so the browser should let
-      // playback resume even if autoplay had left the element paused.
-      if (!next && c.audio.srcObject) {
-        void c.audio
-          .play()
+    const next = !speakerOnRef.current;
+    speakerOnRef.current = next;
+    setSpeakerOnState(next);
+    if (!next) {
+      // Turn the speaker off for real: pause playback and detach every remote
+      // stream instead of leaving a muted audio element running.
+      for (const c of conns.current.values()) {
+        setSpeakerOutput(c.audio, null, false);
+      }
+      setError((prev) => (prev === AUDIO_BLOCKED ? "" : prev));
+      if (!micOnRef.current) {
+        stopLocal();
+        return;
+      }
+    } else {
+      setError((prev) => (prev === AUDIO_BLOCKED ? "" : prev));
+      for (const c of conns.current.values()) {
+        const playing = setSpeakerOutput(c.audio, c.remoteStream, true);
+        if (!playing) continue;
+        // Turning the speaker on is a user tap, so playback should be
+        // allowed even if autoplay had left the element paused.
+        void playing
           .then(() => {
-            setError((prev) => (prev === AUDIO_BLOCKED ? "" : prev));
+            if (speakerOnRef.current)
+              setError((prev) => (prev === AUDIO_BLOCKED ? "" : prev));
           })
-          .catch(() => setError(AUDIO_BLOCKED));
+          .catch(() => {
+            if (speakerOnRef.current) setError(AUDIO_BLOCKED);
+          });
       }
     }
-    void signal({
-      action: "state",
-      team: s.team,
-      peer: s.peer,
-      muted: mutedRef.current,
-      deafened: next,
-    }).catch(() => {});
-  }, []);
+    sendState(s, micOnRef.current, next);
+  }, [sendState, startVoice, stopLocal]);
 
   // Who is logged in, and are they still in a squad? Voice is only offered
   // inside a squad, and it stops if the player leaves the squad or logs out.
@@ -597,20 +766,35 @@ export function VoiceProvider({
       return;
     }
     let alive = true;
+    let fetching = false;
+    const apply = (t: TeamRow | null) => {
+      if (!alive) return;
+      noteSquad(t);
+      setInTeam(!!t);
+      const live = session.current;
+      if (live && live.team !== (t?.id ?? "")) {
+        stopLocal(
+          t ? "Squad voice stopped because your squad changed." : "You left the squad, so squad voice ended.",
+        );
+      }
+    };
     const refresh = async () => {
+      if (fetching) return;
+      fetching = true;
       try {
-        const t = await getTeam();
-        if (!alive) return;
-        setInTeam(!!t);
-        const live = session.current;
-        if (live && live.team !== (t?.id ?? "")) {
-          stopLocal(
-            t ? "Squad voice stopped because your squad changed." : "You left the squad, so squad voice ended.",
-          );
-        }
+        apply(await getTeam());
       } catch {
         /* keep the last known state; the next poll retries */
+      } finally {
+        fetching = false;
       }
+    };
+    // Another screen (team panel, planner roster, leadership handover) may
+    // already know the latest team: use it instead of asking again.
+    const onTeam = (e: Event) => {
+      const t = teamFromEvent(e);
+      if (t === undefined) refresh();
+      else apply(t);
     };
     refresh();
     const id = setInterval(() => {
@@ -618,12 +802,12 @@ export function VoiceProvider({
     }, 8000);
     const onFocus = () => refresh();
     window.addEventListener("focus", onFocus);
-    window.addEventListener("dz-team", refresh);
+    window.addEventListener("dz-team", onTeam);
     return () => {
       alive = false;
       clearInterval(id);
       window.removeEventListener("focus", onFocus);
-      window.removeEventListener("dz-team", refresh);
+      window.removeEventListener("dz-team", onTeam);
     };
   }, [user?.id, stopLocal]);
 
@@ -656,9 +840,10 @@ export function VoiceProvider({
         } catch {
           /* ignore */
         }
+        if (c) setSpeakerOutput(c.audio, null, false);
         c?.audio.remove();
       }
-      session.current?.stream.getTracks().forEach((t) => t.stop());
+      stopStream(session.current?.stream ?? null);
       session.current = null;
     },
     [],
@@ -669,15 +854,24 @@ export function VoiceProvider({
       inTeam,
       status,
       error,
-      muted,
-      deafened,
+      micOn,
+      speakerOn,
+      micStarting,
       buddies,
-      join,
-      leave,
-      toggleMute,
-      toggleDeafen,
+      toggleMic,
+      toggleSpeaker,
     }),
-    [inTeam, status, error, muted, deafened, buddies, join, leave, toggleMute, toggleDeafen],
+    [
+      inTeam,
+      status,
+      error,
+      micOn,
+      speakerOn,
+      micStarting,
+      buddies,
+      toggleMic,
+      toggleSpeaker,
+    ],
   );
 
   return (
@@ -729,70 +923,65 @@ export function VoiceBar({ compact }: { compact?: boolean }) {
       {!live && (
         <p className="planNote voiceNote">
           {joining
-            ? "Connecting to your squad's voice channel…"
-            : "Choose whether your mic and speaker start on or off, then join your squad's voice channel."}
+            ? "Starting squad voice…"
+            : "Mic starts voice with your mic and speaker on. Speaker starts listen-only. Turn both off to leave."}
         </p>
       )}
 
-      {/* Always visible: Mic and Speaker each show On / Off, before and
-          during a call. Before joining they set how the call will start. */}
+      {/* No separate join/leave button: these two switches are squad voice.
+          Off before starting, and clicking one starts the call or swaps in
+          the real microphone or speaker. */}
       <div className="voiceBar">
         <div className="voiceCtl" role="group" aria-label="Mic and speaker">
           <button
             type="button"
-            className={"voiceBtn " + (v.muted ? "off" : "on")}
-            aria-pressed={!v.muted}
-            aria-label={`Microphone ${v.muted ? "off" : "on"}`}
-            title={
-              v.muted
-                ? "Microphone is off — tap to turn it on"
-                : "Microphone is on — tap to turn it off"
+            className={"voiceBtn " + (v.micOn ? "on" : "off")}
+            aria-pressed={v.micOn}
+            aria-label={
+              v.micStarting
+                ? "Turning microphone on"
+                : v.micOn
+                  ? "Turn microphone off"
+                  : "Turn microphone on"
             }
-            onClick={v.toggleMute}
+            title={
+              v.micStarting
+                ? "Turning microphone on…"
+                : v.micOn
+                  ? "Microphone is on — click to turn it off"
+                  : "Microphone is off — click to turn it on"
+            }
+            disabled={joining || v.micStarting}
+            onClick={v.toggleMic}
           >
-            {v.muted ? <MicOff size={17} /> : <Mic size={17} />}
+            {v.micOn ? <Mic size={17} /> : <MicOff size={17} />}
             <span className="voiceBtnLabel">Mic</span>
-            <span className="voiceState">{v.muted ? "Off" : "On"}</span>
+            <span className="voiceState">
+              {v.micStarting ? "…" : v.micOn ? "On" : "Off"}
+            </span>
           </button>
           <button
             type="button"
-            className={"voiceBtn " + (v.deafened ? "off" : "on")}
-            aria-pressed={!v.deafened}
-            aria-label={`Speaker ${v.deafened ? "off" : "on"}`}
-            title={
-              v.deafened
-                ? "Speaker is off — tap to hear your squad"
-                : "Speaker is on — tap to silence your squad"
+            className={"voiceBtn " + (v.speakerOn ? "on" : "off")}
+            aria-pressed={v.speakerOn}
+            aria-label={
+              v.speakerOn ? "Turn speaker off" : "Turn speaker on"
             }
-            onClick={v.toggleDeafen}
+            title={
+              v.speakerOn
+                ? "Speaker is on — click to turn it off"
+                : live
+                  ? "Speaker is off — click to turn it on"
+                  : "Turn speaker on and start listen-only squad voice"
+            }
+            disabled={joining}
+            onClick={v.toggleSpeaker}
           >
-            {v.deafened ? <VolumeX size={17} /> : <Volume2 size={17} />}
+            {v.speakerOn ? <Volume2 size={17} /> : <VolumeX size={17} />}
             <span className="voiceBtnLabel">Speaker</span>
-            <span className="voiceState">{v.deafened ? "Off" : "On"}</span>
+            <span className="voiceState">{v.speakerOn ? "On" : "Off"}</span>
           </button>
         </div>
-        {live ? (
-          <button
-            type="button"
-            className="voiceLeave"
-            aria-label="Leave voice"
-            title="Leave voice"
-            onClick={v.leave}
-          >
-            <PhoneOff size={16} />
-            <span>Leave</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="primary voiceJoin"
-            onClick={v.join}
-            disabled={joining}
-          >
-            <Mic size={17} />
-            <span>{joining ? "Joining…" : "Join voice"}</span>
-          </button>
-        )}
       </div>
 
       {live && (
@@ -801,17 +990,17 @@ export function VoiceBar({ compact }: { compact?: boolean }) {
           role="status"
           aria-label="In-call voice status"
         >
-          <span className={v.muted ? "off" : "on"}>
-            {v.muted ? <MicOff size={13} /> : <Mic size={13} />}
-            {v.muted
-              ? "Mic muted — squad can't hear you"
-              : "Mic live — squad can hear you"}
+          <span className={v.micOn ? "on" : "off"}>
+            {v.micOn ? <Mic size={13} /> : <MicOff size={13} />}
+            {v.micOn
+              ? "Mic live — squad can hear you"
+              : "Mic off — squad can't hear you"}
           </span>
-          <span className={v.deafened ? "off" : "on"}>
-            {v.deafened ? <VolumeX size={13} /> : <Volume2 size={13} />}
-            {v.deafened
-              ? "Speaker off — you can't hear your squad"
-              : "Speaker on — you can hear your squad"}
+          <span className={v.speakerOn ? "on" : "off"}>
+            {v.speakerOn ? <Volume2 size={13} /> : <VolumeX size={13} />}
+            {v.speakerOn
+              ? "Speaker on — you can hear your squad"
+              : "Speaker off — you can't hear your squad"}
           </span>
         </div>
       )}
@@ -822,12 +1011,12 @@ export function VoiceBar({ compact }: { compact?: boolean }) {
             <li>
               <span className="voiceDot on" aria-hidden="true" />
               <strong>You</strong>
-              {v.muted && (
+              {!v.micOn && (
                 <span className="voiceTag">
                   <MicOff size={12} /> mic off
                 </span>
               )}
-              {v.deafened && (
+              {!v.speakerOn && (
                 <span className="voiceTag">
                   <VolumeX size={12} /> speaker off
                 </span>

@@ -20,7 +20,13 @@ import {
   Palette,
 } from "lucide-react";
 import { client } from "@/lib/auth-client";
-import { history, remove, save } from "@/app/actions";
+import { noteSquad, resetSquad, tellSquad } from "@/lib/squadState";
+import {
+  handOverSquadLeadership,
+  history,
+  remove,
+  save,
+} from "@/app/actions";
 import { Entry, Work, names, fresh, load, tidy } from "@/lib/work";
 import Editor from "./editor";
 import Login from "./login";
@@ -70,7 +76,32 @@ export default function Hub() {
       wait(false);
     }
   }
-  function go(next: string) {
+  // Team Discussion and the squad Map Planner are the two squad rooms. The
+  // leader leaving either room hands leadership to the next member in line.
+  const inSquadRoom =
+    view === "Editor" &&
+    (work.kind === 3 || (work.kind === 0 && squad));
+  // Leaving a squad room never waits for the handover: the screen changes at
+  // once and the server call finishes in the background (the server decides
+  // whether the player is still the leader). Signing out is the one place
+  // that passes `wait`, because the session cookie goes away right after.
+  function handOverOnLeave(wait = false): Promise<void> {
+    if (!inSquadRoom) return Promise.resolve();
+    const done = handOverSquadLeadership()
+      .then((res) => {
+        if (res.ok) {
+          // Keep the cached squad and its listeners (team panel, chat, voice,
+          // planner roster) in step without them asking the server again.
+          noteSquad(res.team);
+          tellSquad(res.team);
+        }
+      })
+      .catch(() => {
+        /* never trap the player in the room if the handover request fails */
+      });
+    return wait ? done : Promise.resolve();
+  }
+  function goNow(next: string) {
     toggle(false);
     warn("");
     if ((next === "Saved" || next === "Profile") && !session)
@@ -80,13 +111,34 @@ export default function Hub() {
     if (next === "Saved" || next === "Profile" || (next === "Editor" && session))
       run(async () => store(await history()));
   }
+  async function go(next: string) {
+    await handOverOnLeave();
+    goNow(next);
+  }
   // `fromSquad` is true only when the Map Planner is opened from the team's
   // "Start planning" button, so the squad roster shows only on that path.
-  function open(kind: number, row?: Entry, fromSquad = false) {
+  // Moving from Team Discussion into the squad planner (or reopening Team
+  // Discussion from inside it) stays in the squad rooms; leaving the planner
+  // for Team Discussion, or either room for anything else, hands over.
+  async function open(
+    kind: number,
+    row?: Entry,
+    fromSquad = false,
+    stayInSquad = false,
+  ) {
+    const current =
+      inSquadRoom ? (work.kind === 3 ? "discussion" : "planner") : "";
+    const entering =
+      kind === 0 && fromSquad ? "planner" : kind === 3 ? "discussion" : "";
+    const stays =
+      stayInSquad ||
+      (current === "discussion" &&
+        (entering === "planner" || entering === "discussion"));
+    if (!stays) await handOverOnLeave();
     setSquad(fromSquad);
     identify(row?.id);
     edit(row ? load(row.data) : fresh(kind));
-    go("Editor");
+    goNow("Editor");
   }
   function submit() {
     if (!session) return login("save");
@@ -105,10 +157,18 @@ export default function Hub() {
     run(async () => {
       identify(await save(w, id));
       store(await history());
+      // Saving leaves the squad planner for My Library: hand leadership over
+      // in the background and switch screens straight away.
+      handOverOnLeave();
       set("Saved");
       window.scrollTo(0, 0);
     });
   }
+  // A different account (or logging out) must not see the previous player's
+  // cached squad.
+  useEffect(() => {
+    resetSquad();
+  }, [session?.user.id]);
   useEffect(() => {
     if (!session) {
       store([]);
@@ -211,10 +271,14 @@ export default function Hub() {
                 <button
                   className="outlineBtn"
                   onClick={async () => {
+                    // Must finish before the session goes away.
+                    await handOverOnLeave(true);
                     await client.signOut();
                     store([]);
+                    setSquad(false);
+                    identify(undefined);
                     edit(fresh(0));
-                    go("Home");
+                    goNow("Home");
                   }}
                 >
                   Sign out
@@ -326,7 +390,9 @@ export default function Hub() {
             busy={busy}
             rows={rows}
             back={() => go("Tools")}
-            plan={() => open(0, undefined, true)}
+            plan={() => open(0, undefined, true, true)}
+            planBack={() => open(3, undefined, false, true)}
+            exitSquad={() => open(3)}
             squad={squad}
             user={session?.user ? { id: session.user.id, name: session.user.name } : null}
             login={() => login()}
