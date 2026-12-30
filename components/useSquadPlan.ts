@@ -12,6 +12,10 @@ const POLL_MS = 1200;
 // again every ~90ms while it keeps moving (latest position wins), so
 // teammates watch the circle travel instead of seeing it jump at drag end.
 const DRAG_MS = 90;
+// Live feed (app/api/squad-plan): one held-open request that the server
+// answers the instant the leader stores a mark, carrying only the new
+// batches. A connection failure backs off to the classic poll below.
+const FEED_RETRY_MS = 1500;
 
 type Batch = { opId: string; ops: PlanOp[]; sent: boolean };
 
@@ -158,11 +162,13 @@ export function useSquadPlan(
 
   // Fetch once; resolves true when the server sent a newer plan. A failed
   // fetch resolves false and leaves the last shown plan untouched.
+  // Cold start only (seq 0 / resync): the live feed delivers everything
+  // after this incrementally, so this full-plan read runs once per mount.
   function pull(gen: number): Promise<boolean> {
     const s = c.current;
     if (!onRef.current || s.inFlight) return Promise.resolve(false);
     s.inFlight = true;
-    return getSquadPlan(s.seq)
+    return getSquadPlan(0)
       .then((r) => {
         if (genRef.current !== gen) return false;
         s.inFlight = false;
@@ -173,17 +179,15 @@ export function useSquadPlan(
         setError((e) => (e ? "" : e));
         setReady(true);
         setLast(r.last);
-        if (r.acks.length) {
-          const acked = new Set(r.acks);
-          s.pending = s.pending.filter((b) => !acked.has(b.opId));
-        }
-        if (r.plan && r.seq >= s.seq) {
+        if (r.plan) {
           s.base = r.plan;
           s.seq = r.seq;
           show();
           return true;
         }
-        show();
+        // Empty log so far: adopt the reported position so the feed can
+        // start from here.
+        s.seq = r.seq || s.seq;
         return false;
       })
       .catch(() => {
@@ -191,6 +195,57 @@ export function useSquadPlan(
         s.inFlight = false;
         return false;
       });
+  }
+
+  // One held-open feed request: resolves true when new batches arrived.
+  // The server answers immediately when the leader stores a mark.
+  async function feedOnce(gen: number, signal: AbortSignal): Promise<boolean> {
+    const s = c.current;
+    const res = await fetch(`/api/squad-plan?since=${s.seq}`, {
+      cache: "no-store",
+      signal,
+    });
+    if (!res.ok) throw new Error(String(res.status));
+    const r = (await res.json()) as {
+      ok: boolean;
+      seq: number;
+      batches?: {
+        seq: number;
+        opId: string;
+        name: string;
+        at: string;
+        mine: boolean;
+        ops: PlanOp[];
+      }[];
+      last: SquadPlanLast | null;
+    };
+    if (genRef.current !== gen || !r.ok) return false;
+    setError((e) => (e ? "" : e));
+    setReady(true);
+    const batches = r.batches ?? [];
+    if (!batches.length) return false;
+    // Apply only what is new, in log order; skip anything already folded
+    // in (a retried response after a reconnect must not double-apply).
+    let plan = c.current.base;
+    const acked = new Set<string>();
+    let advanced = false;
+    for (const b of batches) {
+      if (b.seq <= c.current.seq) continue;
+      plan = applyOps(plan, b.ops);
+      c.current.seq = b.seq;
+      advanced = true;
+      acked.add(b.opId);
+      setLast({ name: b.name, at: b.at, mine: b.mine });
+    }
+    if (acked.size)
+      c.current.pending = c.current.pending.filter((x) => !acked.has(x.opId));
+    if (r.last) setLast(r.last);
+    if (advanced) {
+      c.current.base = plan;
+      show();
+      return true;
+    }
+    return false;
   }
 
   useEffect(() => {
@@ -215,47 +270,72 @@ export function useSquadPlan(
     // Show the blank shared plan first; edits made before the first answer
     // lands are applied on top of the team's plan when it arrives.
     show();
-    // Poll loop: fetch, and if the leader just changed something fetch
-    // again straight away (up to a few in a row) instead of waiting out
-    // the next 1.2s tick — a mark appears after one round trip, not one
-    // round trip plus a poll wait. When nothing changed we settle back to
-    // the calm POLL_MS rhythm, and only while the screen is visible.
+    // Live loop: one full-plan read to catch up, then hold a feed request
+    // open that the server answers the instant a mark is stored. Each
+    // answer carries only the new batches, which feedOnce applies on top
+    // of the plan already shown — so a leader's mark paints after one
+    // short round trip, not after a poll wait plus a full re-read. The
+    // loop is entirely sequential (no concurrent pull/feed races), pauses
+    // while the screen is hidden, and falls back to a full resync plus a
+    // backoff pause only when the feed connection fails.
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let controller: AbortController | null = null;
+    const sleep = (ms: number) =>
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms);
+      });
     const loop = async () => {
-      if (stopped) return;
-      if (document.visibilityState !== "visible") {
-        timer = setTimeout(loop, POLL_MS);
-        return;
-      }
-      let changed = false;
+      // Cold start: the one full read (may be skipped if a send is already
+      // in flight — the feed below starts at seq 0 and delivers the log
+      // incrementally, and show() keeps pending edits on top either way).
       try {
-        changed = await pull(genRef.current);
+        await pull(gen);
       } catch {
-        changed = false;
+        /* the feed retries below */
       }
-      if (stopped) return;
-      let burst = 0;
-      while (changed && burst < 4 && !stopped) {
-        burst += 1;
-        if (document.visibilityState !== "visible") break;
-        try {
-          changed = await pull(genRef.current);
-        } catch {
-          changed = false;
+      while (!stopped) {
+        if (document.visibilityState !== "visible") {
+          await sleep(POLL_MS);
+          continue;
         }
+        controller = new AbortController();
+        let changed = false;
+        try {
+          changed = await feedOnce(gen, controller.signal);
+        } catch (e) {
+          if (stopped || (e instanceof DOMException && e.name === "AbortError")) {
+            continue;
+          }
+          // Feed broke (dropped connection, server restart): resync with
+          // one full read, then back off briefly before listening again.
+          try {
+            await pull(gen);
+          } catch {
+            /* retry on the next pass */
+          }
+          await sleep(FEED_RETRY_MS);
+          continue;
+        } finally {
+          controller = null;
+        }
+        // Batches arrived -> listen again at once for the next mark.
+        // Nothing arrived -> the server held this request and timed out;
+        // re-listen straight away (it is already paced by the hold).
+        void changed;
       }
-      if (!stopped) timer = setTimeout(loop, POLL_MS);
     };
     void loop();
-    // Coming back to the planner should show teammates' latest changes.
+    // Returning to the screen: interrupt a held feed so the loop re-checks
+    // for marks made while it was away right away.
     const wake = () => {
-      if (document.visibilityState === "visible") void pull(genRef.current);
+      if (document.visibilityState === "visible") controller?.abort();
     };
     window.addEventListener("focus", wake);
     document.addEventListener("visibilitychange", wake);
     return () => {
       stopped = true;
+      controller?.abort();
       if (timer) clearTimeout(timer);
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", wake);

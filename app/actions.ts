@@ -13,6 +13,7 @@ import {
 } from "@/lib/squadPlan";
 import { eq, and, asc, desc } from "drizzle-orm";
 import { randomInt } from "node:crypto";
+import { notifyPlan } from "@/lib/planFeed";
 import { z } from "zod";
 async function owner() {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -299,6 +300,8 @@ export async function pushSquadOps(
       error: "Could not sync that change. Check your connection and try again.",
     };
   }
+  // Wake the live feed so waiting teammates get this mark right now.
+  notifyPlan(m.teamId);
   return { ok: true };
 }
 

@@ -1,7 +1,7 @@
 "use client";
 import L from "leaflet";
 import { useEffect, useRef, useState } from "react";
-import { Ring, Shape, Spot, Zone, markLabel, ringRoom } from "@/lib/work";
+import { Ring, Shape, Spot, Zone, markLabel, ringRoom, uid } from "@/lib/work";
 import { knowSvg, markBg, markSvg } from "@/lib/knowIcons";
 import {
   BuiltinMarker,
@@ -83,6 +83,7 @@ export default function Planner({
   readOnly,
   pick,
   draw,
+  drawLive,
   create,
   remove,
   ringBegin,
@@ -122,7 +123,11 @@ export default function Planner({
   // drawing, erasing, zone dragging or marker picking is allowed.
   readOnly?: boolean;
   pick: (p: Point) => void;
-  draw: (pts: Point[]) => void;
+  draw: (pts: Point[], id?: string) => void;
+  // Optional live preview of a pencil stroke while it is being drawn (same
+  // shape id as the final commit, so viewers see it forming without
+  // duplicates). Absent in solo planning, where nobody else is watching.
+  drawLive?: (id: string, pts: Point[], color: string) => void;
   create: (tool: string, pts: Point[]) => void;
   remove: (id: string) => void;
   // Zone circles: record undo history before a drag, update live while
@@ -141,6 +146,7 @@ export default function Planner({
     tool,
     pick,
     draw,
+    drawLive,
     create,
     remove,
     shapes,
@@ -157,6 +163,7 @@ export default function Planner({
     tool,
     pick,
     draw,
+    drawLive,
     create,
     remove,
     shapes,
@@ -313,6 +320,13 @@ export default function Planner({
     // on release.
     const host = el.current!;
     let stroke: Point[] | null = null;
+    // Live pencil streaming: one id + colour for the stroke being drawn,
+    // sent (throttled) to teammates as it grows. The final commit reuses
+    // the same id, so the streamed previews and the finished stroke are a
+    // single mark on every screen.
+    let liveId: string | null = null;
+    let liveColor = "";
+    let liveAt = 0;
     let preview: L.Polyline | L.Polygon | L.Circle | L.LayerGroup | null = null;
     let pen: number | null = null;
     let kind = "";
@@ -431,6 +445,11 @@ export default function Planner({
       stroke = [p];
       const color =
         getComputedStyle(host).getPropertyValue("--c").trim() || "#ffbd22";
+      if (t === "pencil") {
+        liveId = live.current.drawLive ? uid() : null;
+        liveColor = color;
+        liveAt = 0;
+      }
       if (t === "circle") {
         preview = L.circle(p, {
           radius: 0,
@@ -581,6 +600,15 @@ export default function Planner({
         if (kind === "poly")
           (preview as L.Polygon).setLatLngs([...stroke, stroke[0]]);
         else (preview as L.Polyline).setLatLngs(stroke);
+        // Stream the growing pencil stroke to teammates (at most ~12/s,
+        // always the latest points — intermediate sends are expendable).
+        if (kind === "pencil" && liveId && live.current.drawLive) {
+          const now = Date.now();
+          if (now - liveAt >= 90) {
+            liveAt = now;
+            live.current.drawLive(liveId, stroke.slice(), liveColor);
+          }
+        }
       }
     };
     const end = (e: PointerEvent) => {
@@ -622,7 +650,12 @@ export default function Planner({
             pts[i][0] - pts[i - 1][0],
             pts[i][1] - pts[i - 1][1],
           );
-        if (len >= 14) live.current.draw(pts);
+        if (len >= 14) live.current.draw(pts, liveId ?? undefined);
+        else if (liveId) {
+          // Too short to keep: tell viewers to drop the streamed preview.
+          live.current.drawLive?.(liveId, [], liveColor);
+        }
+        liveId = null;
       } else if (t === "line" || t === "arrow" || t === "flight") {
         if (dist >= 8) live.current.create(t, [a, b]);
       } else if (t === "circle") {

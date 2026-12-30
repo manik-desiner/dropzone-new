@@ -185,7 +185,19 @@ export async function POST(req: Request) {
     peer.last = now;
     const after = Number(body.after);
     const since = Number.isFinite(after) ? after : 0;
-    const events = peer.out.filter((e) => e.seq > since);
+    let events = peer.out.filter((e) => e.seq > since);
+    // Long-poll hold: a client polling for "anything new?" otherwise burns
+    // a request every couple of seconds for the whole call. Hold an empty
+    // answer for up to ~1.5s so a fresh join/offer still lands quickly,
+    // while an idle channel costs one request instead of several.
+    if (!events.length) {
+      await new Promise((r) => setTimeout(r, 1500));
+      if (!rooms.get(teamId)?.peers.has(peerId)) {
+        return fail("Voice session ended.");
+      }
+      peer.last = Date.now();
+      events = peer.out.filter((e) => e.seq > since);
+    }
     return Response.json({ ok: true, cursor: Math.max(room.seq, since), events });
   }
 

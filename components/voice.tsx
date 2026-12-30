@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { getTeam, type TeamRow } from "@/app/actions";
 import { noteSquad, teamFromEvent } from "@/lib/squadState";
-import { setSpeakerOutput } from "@/lib/voice-media";
+import { getMicrophoneStream, setSpeakerOutput } from "@/lib/voice-media";
 
 // Squad voice: live audio between the members of the player's team, like a
 // small Discord voice channel. Each browser captures the microphone and opens
@@ -91,17 +91,56 @@ function micErrorMessage(e: unknown): string {
   return "Could not turn the microphone on. Check your device settings and tap Mic again.";
 }
 
-// Every peer connection carries exactly one audio transceiver. The sender is
-// kept even while the mic is off (sender.track is null), so turning the mic
-// back on can swap in the new capture track without renegotiating.
-function audioSender(pc: RTCPeerConnection): RTCRtpSender | null {
-  const tx = pc
-    .getTransceivers()
-    .find(
-      (t) =>
-        t.sender.track?.kind === "audio" || t.receiver.track.kind === "audio",
-    );
-  return tx?.sender ?? null;
+// Data-light, echo-safe audio encoding for every peer connection.
+//  - maxBitrate caps the upload: speech at 24 kbps Opus is clear and costs
+//    roughly 11 MB/hour instead of the 40-70 MB/hour of an untuned stream.
+//  - DTX (discontinuous transmission) sends almost nothing during silence
+//    instead of a constant packet stream, which is where most of the data
+//    savings come from on a normal call.
+//  - stereo off, inband FEC on: a lost packet is repaired locally instead
+//    of counting against the data budget with a retransmission.
+function tuneAudio(pc: RTCPeerConnection) {
+  for (const tx of pc.getTransceivers()) {
+    if (tx.receiver.track?.kind !== "audio" && tx.sender.track?.kind !== "audio")
+      continue;
+    const params = tx.sender.getParameters();
+    if (!params.encodings?.length) params.encodings = [{}];
+    const enc = params.encodings[0];
+    enc.maxBitrate = 24_000;
+    params.degradationPreference = "maintain-framerate";
+    // Sender parameters are set on the sender; codec parameters (DTX/FEC)
+    // ride along in SDP. Both APIs are newer, so every call is guarded —
+    // a browser that rejects them simply keeps its defaults.
+    try {
+      tx.sender.setParameters(params).catch(() => {});
+    } catch {
+      /* older browser: defaults apply */
+    }
+    const codecs = (
+      params as { codecs?: Array<{ mimeType: string; parameters?: Record<string, string> }> }
+    ).codecs;
+    for (const fmt of codecs ?? []) {
+      if (/opus/i.test(fmt.mimeType)) {
+        fmt.parameters = {
+          ...fmt.parameters,
+          usedtx: "1",
+          useinbandfec: "1",
+          stereo: "0",
+          maxaveragebitrate: "24000",
+          sprop_maxcapturerate: "16000",
+          maxplaybackrate: "16000",
+          cbr: "1",
+        };
+      }
+    }
+    try {
+      tx.setCodecPreferences(
+        (codecs ?? []).filter((f) => /opus/i.test(f.mimeType)) as RTCRtpCodec[],
+      );
+    } catch {
+      /* codec preferences unsupported: SDP order still prefers Opus */
+    }
+  }
 }
 
 function randomId() {
@@ -199,6 +238,62 @@ export function VoiceProvider({
     c.audio.remove();
   }, []);
 
+  // Re-apply the current Mic/Speaker choices to every open connection:
+  // flip each transceiver's direction, (re)attach or detach the mic track,
+  // retune the encoding, and renegotiate. This is what "real voice" needs —
+  // a listener must not keep an idle sender alive, and a talker who stops
+  // listening must not keep pulling a receive stream. The polite side of
+  // each pair offers; the other side answers via the offer handler.
+  const renegotiateAll = useCallback(async () => {
+    const s = session.current;
+    if (!s) return;
+    const direction: RTCRtpTransceiverDirection =
+      micOnRef.current && speakerOnRef.current
+        ? "sendrecv"
+        : micOnRef.current
+          ? "sendonly"
+          : speakerOnRef.current
+            ? "recvonly"
+            : "inactive";
+    for (const [pid, conn] of conns.current) {
+      const tx = conn.pc
+        .getTransceivers()
+        .find(
+          (t) =>
+            t.sender.track?.kind === "audio" ||
+            t.receiver.track?.kind === "audio",
+        );
+      if (!tx) continue;
+      tx.direction = direction;
+      const track = micOnRef.current
+        ? (s.stream?.getAudioTracks()[0] ?? null)
+        : null;
+      if (tx.sender.track !== track) {
+        try {
+          await tx.sender.replaceTrack(track);
+        } catch {
+          /* connection closing */
+        }
+      }
+      tuneAudio(conn.pc);
+      try {
+        const offer = await conn.pc.createOffer();
+        await conn.pc.setLocalDescription(offer);
+        await signal({
+          action: "send",
+          team: s.team,
+          peer: s.peer,
+          to: pid,
+          kind: "offer",
+          data: { type: offer.type, sdp: offer.sdp },
+        });
+      } catch {
+        /* that teammate reconnects on their next rejoin */
+      }
+      if (session.current !== s) return;
+    }
+  }, []);
+
   // End the voice session locally and tell the squad.
   const stopLocal = useCallback(
     (message = "") => {
@@ -230,13 +325,26 @@ export function VoiceProvider({
   const makeConn = useCallback((pid: string) => {
     const s = session.current!;
     const pc = new RTCPeerConnection(RTC_CONFIG);
+    // One direction only, matching this player's buttons right now:
+    // mic on  -> sendonly (we talk, we do not pull a stream back),
+    // listening -> recvonly (we hear, we send nothing at all),
+    // both on -> sendrecv. A listener therefore uploads nothing, and a
+    // talker downloads nothing — no silent packet streams in either
+    // direction. Toggling a button renegotiates the direction (below).
+    const direction: RTCRtpTransceiverDirection =
+      micOnRef.current && speakerOnRef.current
+        ? "sendrecv"
+        : micOnRef.current
+          ? "sendonly"
+          : speakerOnRef.current
+            ? "recvonly"
+            : "inactive";
     const track = s.stream?.getAudioTracks()[0];
-    if (track && s.stream) {
-      pc.addTrack(track, s.stream);
+    if (track && s.stream && micOnRef.current) {
+      const tx = pc.addTransceiver(track, { direction, streams: [s.stream] });
+      void tx;
     } else {
-      // Listening without a mic still needs a sending transceiver, so the
-      // mic can be switched on later with replaceTrack and no renegotiation.
-      pc.addTransceiver("audio", { direction: "sendrecv" });
+      pc.addTransceiver("audio", { direction });
     }
     const audio = document.createElement("audio");
     audio.autoplay = true;
@@ -378,6 +486,7 @@ export function VoiceProvider({
           await flushIce(pid, conn);
           const answer = await conn.pc.createAnswer();
           await conn.pc.setLocalDescription(answer);
+          tuneAudio(conn.pc);
           await signal({
             action: "send",
             team: s.team,
@@ -446,6 +555,7 @@ export function VoiceProvider({
         try {
           const offer = await conn.pc.createOffer();
           await conn.pc.setLocalDescription(offer);
+          tuneAudio(conn.pc);
           await signal({
             action: "send",
             team: s.team,
@@ -533,7 +643,11 @@ export function VoiceProvider({
             /* keep the session alive even if one signal was malformed */
           }
         }
-        await sleep(350);
+        // Signaling polls are presence + setup only. Events (joined/left/
+        // offer/answer/ICE) arrive in bursts; polling every ~2s instead of
+        // every 350ms cuts idle data roughly six-fold, and the server now
+        // holds an empty poll briefly so a join still feels instant.
+        await sleep(events.length ? 250 : 2000);
       }
     },
     [handleEvent, rejoin, stopLocal],
@@ -578,13 +692,11 @@ export function VoiceProvider({
           try {
             // Asked for straight from the tap so the browser shows the
             // microphone permission prompt and allows incoming audio to play.
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-              },
-            });
+            // Speech-only capture with enforced echo cancelling (see
+            // getMicrophoneStream) — this is what stops the loud echo loop.
+            stream = await getMicrophoneStream((c) =>
+              navigator.mediaDevices.getUserMedia(c),
+            );
           } catch (e) {
             if (run !== runRef.current) return;
             setPhase("idle");
@@ -657,6 +769,7 @@ export function VoiceProvider({
             try {
               const offer = await conn.pc.createOffer();
               await conn.pc.setLocalDescription(offer);
+              tuneAudio(conn.pc);
               await signal({
                 action: "send",
                 team: team.id,
@@ -695,21 +808,14 @@ export function VoiceProvider({
     if (!s) return;
 
     if (micOnRef.current) {
-      // Turn the mic off for real: detach the capture track from every peer
-      // sender, then stop it so the browser releases the microphone.
+      // Turn the mic off for real: stop the capture so the browser releases
+      // it, then renegotiate every connection to not-send. Stopping the
+      // track stops the packets, which is both the echo fix and the
+      // biggest data saving while you are muted.
       const outgoing = s.stream;
       s.stream = null;
       micOnRef.current = false;
       setMicOnState(false);
-      for (const c of conns.current.values()) {
-        const sender = audioSender(c.pc);
-        if (!sender) continue;
-        try {
-          void sender.replaceTrack(null).catch(() => {});
-        } catch {
-          /* the connection is closing */
-        }
-      }
       stopStream(outgoing);
       setError("");
       if (!speakerOnRef.current) {
@@ -717,6 +823,7 @@ export function VoiceProvider({
         return;
       }
       sendState(s, false, true);
+      void renegotiateAll();
       return;
     }
 
@@ -735,13 +842,9 @@ export function VoiceProvider({
     void (async () => {
       let stream: MediaStream;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        });
+        stream = await getMicrophoneStream((c) =>
+          navigator.mediaDevices.getUserMedia(c),
+        );
       } catch (e) {
         if (run === runRef.current && session.current === s) {
           micBusyRef.current = false;
@@ -762,26 +865,6 @@ export function VoiceProvider({
         setError("Could not turn the microphone on. Check your device settings and tap Mic again.");
         return;
       }
-      try {
-        // Existing connections stay up: swap the fresh capture track into
-        // every audio sender, then declare the mic on.
-        await Promise.all(
-          [...conns.current.values()].map(async (c) => {
-            const sender = audioSender(c.pc);
-            if (sender) await sender.replaceTrack(track);
-          }),
-        );
-      } catch {
-        stopStream(stream);
-        if (run === runRef.current && session.current === s) {
-          micBusyRef.current = false;
-          setMicStarting(false);
-          setError(
-            "Could not turn the microphone on. Check your device settings and tap Mic again.",
-          );
-        }
-        return;
-      }
       if (run !== runRef.current || session.current !== s) {
         stopStream(stream);
         return;
@@ -793,8 +876,11 @@ export function VoiceProvider({
       setMicStarting(false);
       setError("");
       sendState(s, true, speakerOnRef.current);
+      // Connections were sendrecv/recvonly before; flip them to the new
+      // mic-on direction and renegotiate so the track actually flows.
+      void renegotiateAll();
     })();
-  }, [sendState, startVoice, stopLocal]);
+  }, [renegotiateAll, sendState, startVoice, stopLocal]);
 
   const toggleSpeaker = useCallback(() => {
     if (statusRef.current === "joining") return;
@@ -837,7 +923,12 @@ export function VoiceProvider({
       }
     }
     sendState(s, micOnRef.current, next);
-  }, [sendState, startVoice, stopLocal]);
+    // Speaker off must also stop pulling audio (recvonly -> the direction
+    // for mic-only/sendonly), and speaker on must resume it. Renegotiating
+    // here is what makes Speaker a real bandwidth switch, not just a
+    // local mute.
+    void renegotiateAll();
+  }, [renegotiateAll, sendState, startVoice, stopLocal]);
 
   // Who is logged in, and are they still in a squad? Voice is only offered
   // inside a squad, and it stops if the player leaves the squad or logs out.

@@ -614,8 +614,23 @@ export default function Plan({
   }
 
   // --- map interactions -----------------------------------------------
-  function draw(pts: Point[]) {
-    commit([...w.shapes, { id: uid(), t: "pencil", pts, color }]);
+  function draw(pts: Point[], id?: string) {
+    commit([...w.shapes, { id: id ?? uid(), t: "pencil", pts, color }]);
+  }
+  // While the leader's pencil is moving, the growing stroke is streamed to
+  // the squad under one shape id (see Planner), so teammates watch it form
+  // instead of waiting for release. Empty points retract a too-short
+  // preview. Locally nothing changes yet — the final draw() commits the
+  // exact stroke (and its undo step) once, replacing the preview.
+  function drawLive(id: string, pts: Point[], liveColor: string) {
+    if (readOnly || !shared) return;
+    if (!pts.length) {
+      sync.send([{ t: "del", id }]);
+      return;
+    }
+    sync.send([
+      { t: "shape", shape: { id, t: "pencil", pts, color: liveColor } },
+    ]);
   }
   // Drag-created shapes (line, arrow, polygon lasso, rectangle, circle).
   function createShape(kind: string, pts: Point[]) {
@@ -1226,6 +1241,7 @@ export default function Plan({
           readOnly={readOnly}
           pick={pick}
           draw={draw}
+          drawLive={shared && canEdit ? drawLive : undefined}
           create={createShape}
           remove={remove}
         />
