@@ -24,15 +24,18 @@ export function waitPlan(teamId: string, ms: number): Promise<void> {
       set = new Set();
       waiters.set(teamId, set);
     }
-    const wake = () => {
-      clearTimeout(timer);
+    const finish = () => {
       set.delete(wake);
+      // Drop empty team entries so the map does not keep a key per team
+      // that ever opened the planner.
+      if (!set.size && waiters.get(teamId) === set) waiters.delete(teamId);
       resolve();
     };
-    const timer = setTimeout(() => {
-      set.delete(wake);
-      resolve();
-    }, ms);
+    const wake = () => {
+      clearTimeout(timer);
+      finish();
+    };
+    const timer = setTimeout(finish, ms);
     set.add(wake);
   });
 }

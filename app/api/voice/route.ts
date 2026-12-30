@@ -20,6 +20,8 @@ type VoicePeer = {
   muted: boolean;
   deafened: boolean;
   last: number;
+  // Last membership re-check against the DB (see the non-join branch).
+  checked: number;
   out: Signal[];
 };
 
@@ -155,6 +157,7 @@ export async function POST(req: Request) {
       muted: body.muted === true,
       deafened: body.deafened === true,
       last: now,
+      checked: now,
       out: [],
     };
     const others = [...room.peers.values()].map((p) => ({
@@ -179,7 +182,31 @@ export async function POST(req: Request) {
   if (!room) return fail("Voice channel is not open.");
   prune(room, now, peerId);
   const peer = room.peers.get(peerId);
-  if (!peer || peer.userId !== me.id) return fail("Voice session ended.");
+  if (!peer || peer.userId !== me.id) {
+    // Rooms whose members all timed out used to stay in memory forever.
+    // Remove an empty room so long-running servers do not accumulate them.
+    if (!room.peers.size) rooms.delete(teamId);
+    return fail("Voice session ended.");
+  }
+  // Membership was checked at join; re-check it here so a player removed
+  // from the team (or whose team was disbanded) drops out of the voice
+  // room on their next request instead of lingering while they poll. The
+  // client already rejoins cleanly after a refusal, and a rejoin attempt
+  // fails the same way while they are not a member.
+  if (now - peer.checked > 30_000) {
+    const m = await db
+      .select({ uid: teamMembers.userId })
+      .from(teamMembers)
+      .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, me.id)))
+      .limit(1);
+    peer.checked = now;
+    if (!m.length) {
+      room.peers.delete(peerId);
+      broadcast(room, peerId, peerId, "left", {});
+      if (!room.peers.size) rooms.delete(teamId);
+      return fail("Voice session ended.");
+    }
+  }
 
   if (action === "poll") {
     peer.last = now;

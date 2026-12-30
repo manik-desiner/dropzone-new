@@ -59,8 +59,12 @@ export async function GET(req: Request) {
   let rows = await fetchBatches();
   if (!rows.length) {
     const deadline = Date.now() + HOLD_MS;
-    while (Date.now() < deadline) {
+    // Stop checking the database the moment the viewer closes the planner
+    // (tab closed, phone locked, navigated away) instead of doing a query
+    // every 2s for a client that is no longer there.
+    while (Date.now() < deadline && !req.signal.aborted) {
       await waitPlan(teamId, Math.min(RECHECK_MS, deadline - Date.now()));
+      if (req.signal.aborted) break;
       rows = await fetchBatches();
       if (rows.length) break;
     }

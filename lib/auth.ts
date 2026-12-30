@@ -1,6 +1,14 @@
 import { betterAuth } from 'better-auth'
 import { pool } from '@/lib/db'
 
+// Server only: the session secret, database connection and trusted-origin
+// logic here must never be bundled into browser code. If this module were
+// ever imported from a client component, fail loudly at runtime instead of
+// shipping anything.
+if (typeof window !== 'undefined') {
+  throw new Error('lib/auth.ts is server-only')
+}
+
 // Where this app is reachable. The preview host is served both by `next dev`
 // and by a production build (`next start`), so it has to be trusted in both.
 const base =
@@ -30,10 +38,28 @@ const origins = [
 export const auth = betterAuth({
   database: pool,
   baseURL: base,
+  // Tighter than the library defaults (100 tries / 10s in production):
+  // password guessing gets a handful of attempts per window, not hundreds.
+  // The limit counts per IP by default, which is the usual case here.
+  rateLimit: {
+    enabled: true,
+    window: 60,
+    max: 20,
+  },
   emailAndPassword: {
     enabled: true,
     autoSignIn: true,
+    // Server-side password policy (the form also checks length, but the
+    // server is the authority — an API caller cannot bypass this).
+    minPasswordLength: 8,
+    maxPasswordLength: 128,
   },
+  // Profile-picture guard: the UI already shrinks uploads to a 256px JPEG
+  // and sends only that. Better Auth's built-in `image` field accepts any
+  // string, so wrap the update-user endpoint (below, where the route
+  // handlers are built in app/api/auth) to refuse anything that is not a
+  // small raster data URL — a crafted request must not be able to store a
+  // huge blob or an SVG (which can carry script) as someone's avatar.
   trustedOrigins: origins,
   session: {
     expiresIn: 60 * 60 * 24 * 7, // 7 days

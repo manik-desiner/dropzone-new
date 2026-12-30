@@ -14,6 +14,7 @@ import {
 import { eq, and, asc, desc } from "drizzle-orm";
 import { randomInt } from "node:crypto";
 import { notifyPlan } from "@/lib/planFeed";
+import { rateOk, tryAction } from "@/lib/rateLimit";
 import { z } from "zod";
 async function owner() {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -92,6 +93,7 @@ export async function listPosts(): Promise<PostRow[]> {
 export async function addPost(text: string): Promise<void> {
   const me = await viewer();
   if (!me) throw Error("Unauthorized");
+  if (!rateOk(`post:${me.id}`, 10, 60_000)) throw Error("You're posting too fast. Wait a moment and try again.");
   const body = String(text ?? "").trim();
   if (!body || body.length > 1000) throw Error("Write a message first (up to 1000 characters).");
   await db.insert(posts).values({ userId: me.id, name: me.name, body });
@@ -150,6 +152,8 @@ export async function sendChat(text: string): Promise<ChatResult> {
   if (!me) return { ok: false, error: "Log in to chat with your squad." };
   const m = await membership(me.id);
   if (!m) return { ok: false, error: "Create or join a squad team first." };
+  if (!rateOk(`chat:${me.id}`, 30, 60_000))
+    return { ok: false, error: "You're sending messages too fast. Wait a moment." };
   const body = String(text ?? "").trim();
   if (!body) return { ok: false, error: "Write a message first." };
   if (body.length > 1000)
@@ -274,6 +278,11 @@ export async function pushSquadOps(
   const id = String(opId ?? "");
   if (!/^[A-Za-z0-9_-]{8,48}$/.test(id))
     return { ok: false, error: "Could not sync that change." };
+  // Live pencil/ring streaming legitimately sends many small batches, so
+  // this is a generous ceiling whose only job is stopping a runaway or
+  // abusive client from flooding the shared op log.
+  if (!rateOk(`plan:${me.id}`, 60, 10_000))
+    return { ok: false, error: "Plan sync is going too fast. Pause a moment." };
   let parsed: PlanOp[];
   try {
     if (!Array.isArray(ops) || !ops.length || ops.length > 300)
@@ -561,6 +570,15 @@ export async function createTeam(): Promise<TeamResult> {
 export async function joinTeam(raw: string): Promise<TeamResult> {
   const me = await viewer();
   if (!me) return { ok: false, error: "Log in first to join a team." };
+  // Invite codes are the only key into a private squad, so guessing is
+  // throttled hard per account: a handful of tries, then a lockout that
+  // stretches the longer the attempts keep coming. A real player mistyping
+  // a shared code will never hit this.
+  if (!tryAction(`join:${me.id}`, 8, 10 * 60_000, 15 * 60_000, "team-code guessing"))
+    return {
+      ok: false,
+      error: "Too many wrong codes. Wait a few minutes and try again.",
+    };
   const code = cleanCode(raw);
   if (code.length !== CODE_LENGTH)
     return {
