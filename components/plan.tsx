@@ -58,8 +58,8 @@ import {
 import { downloadImage } from "@/lib/snapshot";
 import { BuiltinMarker, loadKnowledge } from "@/lib/knowledge";
 import type { Point } from "./planner";
-import { getTeam, type TeamRow } from "@/app/actions";
-import { noteSquad, squadCache, teamFromEvent } from "@/lib/squadState";
+import { getTeam, makeLeader, type TeamRow } from "@/app/actions";
+import { noteSquad, squadCache, teamFromEvent, tellSquad } from "@/lib/squadState";
 import TeamChat from "./chat";
 import { VoiceBar } from "./voice";
 import { useSquadPlan } from "./useSquadPlan";
@@ -191,6 +191,11 @@ export default function Plan({
   );
   // The roster can be hidden to free up space on the map.
   const [squadOpen, setSquadOpen] = useState(true);
+  // Giving leadership from the squad players list: first tap arms the
+  // button ("Tap again to confirm"), second tap calls the server.
+  const [armLeader, setArmLeader] = useState("");
+  const [leaderBusy, setLeaderBusy] = useState("");
+  const [leaderError, setLeaderError] = useState("");
   useEffect(() => {
     if (!fromSquad) return;
     let alive = true;
@@ -615,7 +620,23 @@ export default function Plan({
 
   // --- map interactions -----------------------------------------------
   function draw(pts: Point[], id?: string) {
-    commit([...w.shapes, { id: id ?? uid(), t: "pencil", pts, color }]);
+    if (readOnly) return;
+    const s: Shape = { id: id ?? uid(), t: "pencil", pts, color };
+    if (!shared) {
+      commit([...w.shapes, s]);
+      return;
+    }
+    // The growing preview was streamed under this id, so the plan may
+    // already hold a partial copy of it: the undo step must remove the whole
+    // stroke by id (diffing against `w` would only step back to the last
+    // preview frame).
+    active.current = null;
+    setPast((p) => [
+      ...p.slice(-49),
+      { snap: snap(), fwd: [{ t: "shape", shape: s }], inv: [{ t: "del", id: s.id }] },
+    ]);
+    setFuture([]);
+    sync.send([{ t: "shape", shape: s }]);
   }
   // While the leader's pencil is moving, the growing stroke is streamed to
   // the squad under one shape id (see Planner), so teammates watch it form
@@ -980,37 +1001,100 @@ export default function Plan({
           ? `Zone ${selRing} is highlighted: drag its outline on the map to move it — an inner circle can't leave the circle around it.`
           : hints[tool] ?? "";
 
+  // Leader-only: hand leadership to another player from the squad players
+  // list (two taps so it cannot happen by accident). The server re-checks
+  // that the caller really is the leader; this planner then switches to
+  // view-only for the former leader and uses the returned, updated team.
+  async function giveLeadership(memberId: string) {
+    if (!squad?.isLeader || leaderBusy) return;
+    if (armLeader !== memberId) {
+      setArmLeader(memberId);
+      setLeaderError("");
+      return;
+    }
+    setArmLeader("");
+    setLeaderBusy(memberId);
+    setLeaderError("");
+    try {
+      const res = await makeLeader(memberId);
+      if (!res.ok) {
+        setLeaderError(res.error);
+        return;
+      }
+      if (res.team) {
+        noteSquad(res.team);
+        setSquad(res.team);
+        tellSquad(res.team);
+      }
+    } catch {
+      setLeaderError(
+        "Could not hand over leadership. Check your connection and try again.",
+      );
+    } finally {
+      setLeaderBusy("");
+    }
+  }
+
   // Squad member rows, shared by the roster card and the fullscreen panel.
   const squadList = (collapsed: boolean) =>
     squad ? (
-      <ul className="teamMembers" hidden={collapsed}>
-        {squad.members.map((m) => (
-          <li key={m.id} className="teamMember">
-            <span className="postAvatar" aria-hidden="true">
-              {(m.name || "?").trim().charAt(0).toUpperCase() || "?"}
-            </span>
-            <span className="teamMemberName">
-              <span className="teamMemberText">{m.name}</span>
-              {m.me && <span className="teamMe">you</span>}
-            </span>
-            {!m.isLeader && m.ready && (
-              <span
-                className="teamReadyMark"
-                role="img"
-                aria-label={`${m.name} is ready`}
-                title="Ready"
-              >
-                <Check size={14} strokeWidth={3} aria-hidden="true" />
+      <>
+        <ul className="teamMembers" hidden={collapsed}>
+          {squad.members.map((m) => (
+            <li key={m.id} className="teamMember">
+              <span className="postAvatar" aria-hidden="true">
+                {(m.name || "?").trim().charAt(0).toUpperCase() || "?"}
               </span>
-            )}
-            {m.isLeader && (
-              <span className="teamBadge">
-                <Crown size={13} /> Leader
+              <span className="teamMemberName">
+                <span className="teamMemberText">{m.name}</span>
+                {m.me && <span className="teamMe">you</span>}
               </span>
-            )}
-          </li>
-        ))}
-      </ul>
+              {!m.isLeader && m.ready && (
+                <span
+                  className="teamReadyMark"
+                  role="img"
+                  aria-label={`${m.name} is ready`}
+                  title="Ready"
+                >
+                  <Check size={14} strokeWidth={3} aria-hidden="true" />
+                </span>
+              )}
+              {m.isLeader ? (
+                <span className="teamBadge">
+                  <Crown size={13} /> Leader
+                </span>
+              ) : squad.isLeader ? (
+                <button
+                  type="button"
+                  className={
+                    "chip teamLeaderBtn" +
+                    (armLeader === m.id ? " armed" : "")
+                  }
+                  aria-label={
+                    armLeader === m.id
+                      ? `Confirm giving leadership to ${m.name}`
+                      : `Give leadership to ${m.name}`
+                  }
+                  disabled={!!leaderBusy}
+                  onClick={() => giveLeadership(m.id)}
+                >
+                  <Crown size={13} />
+                  {armLeader === m.id
+                    ? "Tap again to confirm"
+                    : leaderBusy === m.id
+                      ? "Giving…"
+                      : "Give leadership"}
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+        {!collapsed && leaderError && (
+          <p className="planNote" role="alert">
+            {leaderError}
+          </p>
+        )}
+      </>
     ) : null;
 
   return (

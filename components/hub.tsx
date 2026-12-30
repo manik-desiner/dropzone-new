@@ -6,6 +6,7 @@ import {
   ChartNoAxesColumn,
   Clapperboard,
   MessagesSquare,
+  ArrowLeft,
   ArrowRight,
   ArrowUpRight,
   Menu,
@@ -29,6 +30,7 @@ import {
 } from "@/app/actions";
 import { Entry, Work, names, fresh, load, tidy } from "@/lib/work";
 import Editor from "./editor";
+import Plan from "./plan";
 import Login from "./login";
 import Profile from "./profile";
 import Avatar from "./avatar";
@@ -76,11 +78,10 @@ export default function Hub() {
       wait(false);
     }
   }
-  // Team Discussion and the squad Map Planner are the two squad rooms. The
-  // leader leaving either room hands leadership to the next member in line.
-  const inSquadRoom =
-    view === "Editor" &&
-    (work.kind === 3 || (work.kind === 0 && squad));
+  // Team Discussion and the Squad Planner (its own section, separate from
+  // the personal Map Planner in Home) are the two squad rooms. The leader
+  // leaving either room hands leadership to the next member in line.
+  const inSquadRoom = view === "Squad" || (view === "Editor" && work.kind === 3);
   // Leaving a squad room never waits for the handover: the screen changes at
   // once and the server call finishes in the background (the server decides
   // whether the player is still the leader). Signing out is the one place
@@ -135,6 +136,19 @@ export default function Hub() {
       (current === "discussion" &&
         (entering === "planner" || entering === "discussion"));
     if (!stays) await handOverOnLeave();
+    // Squad planning is its own section (Squad Planner), not the Home
+    // Map Planner tool: the leader's Start button and ready teammates'
+    // auto-open land there instead of in the personal planner editor.
+    if (kind === 0 && fromSquad) {
+      toggle(false);
+      warn("");
+      setSquad(true);
+      identify(undefined);
+      edit(fresh(0));
+      set("Squad");
+      window.scrollTo(0, 0);
+      return;
+    }
     setSquad(fromSquad);
     identify(row?.id);
     edit(row ? load(row.data) : fresh(kind));
@@ -160,6 +174,7 @@ export default function Hub() {
       // Saving leaves the squad planner for My Library: hand leadership over
       // in the background and switch screens straight away.
       handOverOnLeave();
+      setSquad(false);
       set("Saved");
       window.scrollTo(0, 0);
     });
@@ -381,6 +396,39 @@ export default function Hub() {
         )}
         {view === "Terms" && <Terms />}
         {view === "Privacy" && <Privacy />}
+        {view === "Squad" && (
+          <section>
+            <button onClick={() => open(3)}>
+              <ArrowLeft size={16} />
+              Team Discussion
+            </button>
+            <h2 className="mt-5">
+              <i />
+              Squad Planner
+            </h2>
+            <p className="planNote">
+              One shared map for your squad. Only the leader draws; every mark
+              appears on everyone&apos;s map live. Voice and squad chat stay
+              open here.
+            </p>
+            <div className="planForm">
+              <div className="panel">
+                <Plan
+                  w={work}
+                  patch={(change) => edit({ ...work, ...change })}
+                  save={submit}
+                  busy={busy}
+                  squad
+                  user={
+                    session?.user
+                      ? { id: session.user.id, name: session.user.name }
+                      : null
+                  }
+                />
+              </div>
+            </div>
+          </section>
+        )}
         {view === "Editor" && (
           <Editor
             key={id ?? work.kind}

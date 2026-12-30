@@ -16,13 +16,49 @@ const DRAG_MS = 90;
 // answers the instant the leader stores a mark, carrying only the new
 // batches. A connection failure backs off to the classic poll below.
 const FEED_RETRY_MS = 1500;
+// A feed request that has not answered after this long is treated as a dead
+// connection and retried (the server itself holds it for at most 20s).
+const FEED_TIMEOUT_MS = 25_000;
+// A batch that gets no answer in this long is retried with the SAME opId
+// (the server stores each opId only once, so a retry can never duplicate).
+const PUSH_TIMEOUT_MS = 8_000;
+// Waits between retries of a batch that hit a network error, a timeout or
+// the "sync is going too fast" guard. After the last one the change is
+// dropped with an error instead of blocking every later mark behind it.
+const RETRY_MS = [500, 1000, 2000, 3000, 5000];
 
-type Batch = { opId: string; ops: PlanOp[]; sent: boolean };
+// `sent` = a request for this batch is in flight; `tried` = the server may
+// already have received it (so its ops must never be changed, only the same
+// batch retried — the server ignores a repeated opId).
+type Batch = { opId: string; ops: PlanOp[]; sent: boolean; tried: boolean };
 
 const newId = () =>
   Math.random().toString(36).slice(2, 10) +
   Math.random().toString(36).slice(2, 10) +
   Date.now().toString(36);
+
+// Failures worth retrying: connection drops/timeouts and the rate guard.
+// "Only the leader can edit", "not in a team", "log in" and invalid ops are
+// final and drop at once with their message.
+function retryable(message: string) {
+  return /too fast|connection|timed out/i.test(message);
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timed out")), ms);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
 
 // Keeps the Map Planner in step with the team's shared plan. `allowEdit` is
 // true only for the team leader: members still receive every change live,
@@ -51,6 +87,8 @@ export function useSquadPlan(
     drag: null as ReturnType<typeof setTimeout> | null,
     lastDragSent: 0,
     inFlight: false,
+    pulling: false,
+    retry: null as ReturnType<typeof setTimeout> | null,
   });
   const applyRef = useRef(apply);
   applyRef.current = apply;
@@ -90,27 +128,63 @@ export function useSquadPlan(
   // a healthy connection is a single round trip.
   function pump() {
     const s = c.current;
-    if (s.inFlight) return;
+    if (s.inFlight || s.retry) return;
     const b = s.pending.find((x) => !x.sent);
     if (!b) return;
     b.sent = true;
+    b.tried = true;
     s.inFlight = true;
-    const done = () => {
-      s.inFlight = false;
-      pump();
+    // Try the batch; on a retryable failure wait (RETRY_MS[n]) and send the
+    // SAME opId + ops again. Every wait happens here, one batch at a time,
+    // so a mark can never be queued behind an unbounded backlog.
+    const attempt = (n: number) => {
+      if (!s.pending.includes(b)) {
+        // The feed confirmed this batch while we were waiting to retry.
+        s.inFlight = false;
+        pump();
+        return;
+      }
+      const later = () => {
+        if (n >= RETRY_MS.length) return false;
+        if (!s.pending.includes(b)) return false; // already confirmed by feed
+        s.retry = setTimeout(() => {
+          s.retry = null;
+          s.inFlight = true;
+          attempt(n + 1);
+        }, RETRY_MS[n]);
+        return true;
+      };
+      withTimeout(pushSquadOps(b.opId, b.ops), PUSH_TIMEOUT_MS)
+        .then((r) => {
+          s.inFlight = false;
+          if (r.ok) {
+            setError((e) => (e ? "" : e));
+            pump();
+            return;
+          }
+          if (retryable(r.error)) {
+            setError(r.error);
+            if (!later()) {
+              drop(b.opId, r.error);
+              pump();
+            }
+            return;
+          }
+          drop(b.opId, r.error);
+          pump();
+        })
+        .catch(() => {
+          s.inFlight = false;
+          if (!later()) {
+            drop(
+              b.opId,
+              "Could not sync your change. Check your connection and try again.",
+            );
+            pump();
+          }
+        });
     };
-    pushSquadOps(b.opId, b.ops)
-      .then((r) => {
-        if (!r.ok) drop(b.opId, r.error);
-        else setError((e) => (e ? "" : e));
-      })
-      .catch(() =>
-        drop(
-          b.opId,
-          "Could not sync your change. Check your connection and try again.",
-        ),
-      )
-      .finally(done);
+    attempt(0);
   }
 
   function flush() {
@@ -122,23 +196,47 @@ export function useSquadPlan(
     pump();
   }
 
+  // Two single op batches describe the same object being updated live (a
+  // growing pencil stroke with one shape id, or its retraction): the older
+  // position is expendable while it has not been sent yet.
+  function sameLiveTarget(a: PlanOp, b: PlanOp) {
+    if (a.t === "shape" && b.t === "shape")
+      return a.shape.id === b.shape.id;
+    if (a.t === "shape" && b.t === "del") return a.shape.id === b.id;
+    return false;
+  }
+
   // Share one local change with the team (leader only).
   function send(ops: PlanOp[]) {
     const s = c.current;
     if (!allowRef.current || !ops.length) return;
     const rings = ops.every((o) => o.t === "rings");
     const tail = s.pending[s.pending.length - 1];
+    // A batch the server may already hold (sent / tried) is never edited:
+    // a retry must send exactly the ops that belonged to its opId.
+    const fresh = tail && !tail.sent && !tail.tried;
     if (
       rings &&
-      tail &&
-      !tail.sent &&
+      fresh &&
       tail.ops.length > 0 &&
       tail.ops.every((o) => o.t === "rings")
     ) {
       // The drag is still moving the rings: keep only the latest position.
       tail.ops = ops;
+    } else if (
+      // Live pencil streaming: at most ONE unsent stroke position waits
+      // behind the frame in flight, and every new frame replaces it. This
+      // is what keeps a long drawing from building a minutes-long queue:
+      // intermediate positions are dropped, only the latest (and then the
+      // final, exact stroke) is sent.
+      ops.length === 1 &&
+      fresh &&
+      tail.ops.length === 1 &&
+      sameLiveTarget(tail.ops[0], ops[0])
+    ) {
+      tail.ops = ops;
     } else {
-      s.pending.push({ opId: newId(), ops, sent: false });
+      s.pending.push({ opId: newId(), ops, sent: false, tried: false });
     }
     show();
     if (rings) {
@@ -166,12 +264,14 @@ export function useSquadPlan(
   // after this incrementally, so this full-plan read runs once per mount.
   function pull(gen: number): Promise<boolean> {
     const s = c.current;
-    if (!onRef.current || s.inFlight) return Promise.resolve(false);
-    s.inFlight = true;
+    // `pulling` is separate from `inFlight` (a push): a leader's own batch
+    // on the way must never cause a cold start / resync read to be skipped.
+    if (!onRef.current || s.pulling) return Promise.resolve(false);
+    s.pulling = true;
     return getSquadPlan(0)
       .then((r) => {
         if (genRef.current !== gen) return false;
-        s.inFlight = false;
+        s.pulling = false;
         if (!r.ok) {
           setError(r.error);
           return false;
@@ -179,6 +279,12 @@ export function useSquadPlan(
         setError((e) => (e ? "" : e));
         setReady(true);
         setLast(r.last);
+        // Anything the server already has is no longer pending locally,
+        // even if its ack was missed (e.g. the response to a push was lost
+        // and this resync came first).
+        const acked = new Set(r.acks);
+        if (acked.size)
+          s.pending = s.pending.filter((x) => !acked.has(x.opId));
         if (r.plan) {
           s.base = r.plan;
           s.seq = r.seq;
@@ -187,12 +293,13 @@ export function useSquadPlan(
         }
         // Empty log so far: adopt the reported position so the feed can
         // start from here.
-        s.seq = r.seq || s.seq;
+        s.seq = Math.max(s.seq, r.seq || 0);
+        show();
         return false;
       })
       .catch(() => {
         if (genRef.current !== gen) return false;
-        s.inFlight = false;
+        s.pulling = false;
         return false;
       });
   }
@@ -205,7 +312,11 @@ export function useSquadPlan(
       cache: "no-store",
       signal,
     });
-    if (!res.ok) throw new Error(String(res.status));
+    if (!res.ok) {
+      const err = new Error(String(res.status)) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
     const r = (await res.json()) as {
       ok: boolean;
       seq: number;
@@ -258,6 +369,11 @@ export function useSquadPlan(
     s.pending = [];
     s.shown = "";
     s.inFlight = false;
+    s.pulling = false;
+    if (s.retry) {
+      clearTimeout(s.retry);
+      s.retry = null;
+    }
     if (s.drag) {
       clearTimeout(s.drag);
       s.drag = null;
@@ -301,14 +417,41 @@ export function useSquadPlan(
         }
         controller = new AbortController();
         let changed = false;
+        const started = Date.now();
+        // A held feed answers within ~20s (or at once when a mark lands).
+        // If the connection silently dies, abort and listen again instead
+        // of waiting forever on a promise that never settles.
+        const kill = setTimeout(() => controller?.abort(), FEED_TIMEOUT_MS);
+        let timedOut = false;
         try {
           changed = await feedOnce(gen, controller.signal);
         } catch (e) {
-          if (stopped || (e instanceof DOMException && e.name === "AbortError")) {
+          if (stopped) break;
+          if (e instanceof DOMException && e.name === "AbortError") {
+            // Focus/visibility wake (or our own timeout): listen again
+            // straight away — the feed starts from our current seq, so
+            // nothing is lost or re-applied.
+            timedOut = Date.now() - started >= FEED_TIMEOUT_MS;
+            if (timedOut) await sleep(50);
             continue;
           }
-          // Feed broke (dropped connection, server restart): resync with
-          // one full read, then back off briefly before listening again.
+          // Signed out or no longer in the team: retrying every 1.5s just
+          // fills the server's error log with 401/403s (and the host's
+          // observability panel). Show the reason and re-check rarely, so
+          // the planner recovers by itself after a fresh login / rejoin.
+          const status = (e as { status?: number })?.status;
+          if (status === 401 || status === 403) {
+            setError(
+              status === 401
+                ? "Your session ended. Log in again to keep planning with your squad."
+                : "You are not in a squad team anymore.",
+            );
+            await sleep(15_000);
+            continue;
+          }
+          // Feed broke (dropped connection, server restart, platform
+          // timeout): resync with one full read, then back off briefly
+          // before listening again.
           try {
             await pull(gen);
           } catch {
@@ -317,12 +460,16 @@ export function useSquadPlan(
           await sleep(FEED_RETRY_MS);
           continue;
         } finally {
+          clearTimeout(kill);
           controller = null;
         }
         // Batches arrived -> listen again at once for the next mark.
-        // Nothing arrived -> the server held this request and timed out;
-        // re-listen straight away (it is already paced by the hold).
-        void changed;
+        // Nothing arrived -> the server normally held the request ~20s, so
+        // re-listening is already paced. If it answered almost immediately
+        // with nothing (e.g. an aborted server-side hold), pause briefly so
+        // a misbehaving server cannot turn this into a tight request loop
+        // that competes with the leader's pushes.
+        if (!changed && Date.now() - started < 250) await sleep(400);
       }
     };
     void loop();

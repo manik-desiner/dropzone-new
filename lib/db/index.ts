@@ -13,7 +13,12 @@ if (typeof window !== 'undefined') {
 // connection limit, so keep our pool bounded and fail fast when it is
 // saturated instead of queueing forever. PG_POOL_MAX can raise it on a
 // bigger database plan (one server instance opens at most this many).
-const poolMax = Number(process.env.PG_POOL_MAX ?? 10);
+//
+// On Vercel every serverless instance creates its own pool, so the default
+// is 2 connections there (not 10): a burst of cold instances otherwise
+// exhausts the database's connection limit ("too many clients already"),
+// which shows up as 500 errors. Raise PG_POOL_MAX once you use a pooler.
+const poolMax = Number(process.env.PG_POOL_MAX ?? (process.env.VERCEL ? 2 : 10));
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   max: Number.isFinite(poolMax) && poolMax > 0 ? Math.floor(poolMax) : 10,

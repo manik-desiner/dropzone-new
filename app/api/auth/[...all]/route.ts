@@ -10,8 +10,42 @@ const handler = toNextJsHandler(auth)
 const AVATAR_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/
 const AVATAR_MAX = 120_000
 
+const AGE_ERROR = {
+  message: "You must be 18 or older to create an account.",
+  code: "AGE_REQUIRED",
+}
+
 async function guarded(req: Request): Promise<Response> {
-  if (req.method === "POST" && new URL(req.url).pathname.endsWith("/update-user")) {
+  const pathname = new URL(req.url).pathname
+  // Age gate (signup): the Create account form asks "Are you 18 or older?"
+  // and sends isAdult: true only for a "yes". Anything else — including a
+  // direct API call that skips the form — is refused before Better Auth can
+  // create the account. The flag is dropped before the request is forwarded
+  // (it is not a stored user field).
+  if (req.method === "POST" && pathname.endsWith("/sign-up/email")) {
+    let body: Record<string, unknown>
+    try {
+      const parsed = await req.clone().json()
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+        return Response.json(AGE_ERROR, { status: 400 })
+      body = parsed as Record<string, unknown>
+    } catch {
+      return Response.json(AGE_ERROR, { status: 400 })
+    }
+    if (body.isAdult !== true)
+      return Response.json(AGE_ERROR, { status: 400 })
+    delete body.isAdult
+    const headers = new Headers(req.headers)
+    headers.delete("content-length")
+    return handler.POST(
+      new Request(req.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      }),
+    )
+  }
+  if (req.method === "POST" && pathname.endsWith("/update-user")) {
     try {
       const body = (await req.clone().json()) as { image?: unknown }
       const image = body?.image

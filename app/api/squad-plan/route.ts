@@ -20,8 +20,15 @@ import { waitPlan } from "@/lib/planFeed";
 
 export const dynamic = "force-dynamic";
 
-const HOLD_MS = 20_000;
-const RECHECK_MS = 2_000;
+// Keep the hold comfortably below the shortest serverless function limit
+// (10s on Vercel Hobby without Fluid compute). A 20s hold was killed by the
+// platform first, which logged 504 timeouts in observability. The client
+// simply opens the next held request as soon as this one answers.
+const HOLD_MS = 8_000;
+// A viewer and the leader on Vercel usually run on different instances, so
+// the in-process notifyPlan wake-up does not reach across; this timer is
+// what delivers cross-instance marks. 1.5s max instead of up to 2s+.
+const RECHECK_MS = 1_500;
 const MAX_BATCHES = 100;
 
 export async function GET(req: Request) {

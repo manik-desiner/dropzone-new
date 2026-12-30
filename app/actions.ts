@@ -268,20 +268,32 @@ export async function pushSquadOps(
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const me = await viewer();
   if (!me) return { ok: false, error: "Log in to plan with your squad." };
-  const m = await membership(me.id);
-  if (!m) return { ok: false, error: "You are not in a squad team." };
-  if (m.leaderId !== me.id)
+  // Identity + team membership + leader check in ONE query: this action runs
+  // for every streamed pencil/ring frame, so each saved round trip here is
+  // paid on every mark the leader makes.
+  const mine = await db
+    .select({ teamId: teamMembers.teamId, leaderId: teams.leaderId })
+    .from(teamMembers)
+    .innerJoin(teams, eq(teams.id, teamMembers.teamId))
+    .where(eq(teamMembers.userId, me.id))
+    .limit(1);
+  if (!mine.length)
+    return { ok: false, error: "You are not in a squad team." };
+  if (mine[0].leaderId !== me.id)
     return {
       ok: false,
       error: "Only the team leader can edit the squad map.",
     };
+  const teamId = mine[0].teamId;
   const id = String(opId ?? "");
   if (!/^[A-Za-z0-9_-]{8,48}$/.test(id))
     return { ok: false, error: "Could not sync that change." };
-  // Live pencil/ring streaming legitimately sends many small batches, so
-  // this is a generous ceiling whose only job is stopping a runaway or
-  // abusive client from flooding the shared op log.
-  if (!rateOk(`plan:${me.id}`, 60, 10_000))
+  // Live pencil/ring streaming legitimately sends many small batches (the
+  // planner streams up to ~11 frames/s while the pencil is down). This
+  // ceiling is only here to stop a runaway or abusive client from flooding
+  // the shared op log, so it must sit well above normal drawing traffic:
+  // 300 batches per 10s = 30/s, nearly 3x the fastest legitimate stream.
+  if (!rateOk(`plan:${me.id}`, 300, 10_000))
     return { ok: false, error: "Plan sync is going too fast. Pause a moment." };
   let parsed: PlanOp[];
   try {
@@ -295,7 +307,7 @@ export async function pushSquadOps(
     await db
       .insert(teamPlanOps)
       .values({
-        teamId: m.teamId,
+        teamId,
         opId: id,
         userId: me.id,
         name: me.name,
@@ -310,7 +322,7 @@ export async function pushSquadOps(
     };
   }
   // Wake the live feed so waiting teammates get this mark right now.
-  notifyPlan(m.teamId);
+  notifyPlan(teamId);
   return { ok: true };
 }
 

@@ -1,11 +1,14 @@
 import { useState } from "react";
-import { X } from "lucide-react";
+import { Eye, EyeOff, X } from "lucide-react";
 import { client } from "@/lib/auth-client";
 
 // Turn a Better Auth error into a message that tells the player what to do.
 function explain(code: string, message: string, join: boolean): string {
   const c = code.toUpperCase(),
     m = message.toLowerCase();
+  // Age gate (also enforced by the server on /sign-up/email).
+  if (c.includes("AGE_REQUIRED") || m.includes("18 or older"))
+    return "You must be 18 or older to create an account.";
   if (c.includes("USER_NOT_FOUND") || m.includes("user not found"))
     return "No account uses that email yet. Switch to “Create account” above to make one.";
   if (c.includes("INVALID_EMAIL_OR_PASSWORD") || m.includes("invalid email or password"))
@@ -29,7 +32,13 @@ export default function Login({ close }: { close: (ok: boolean) => void }) {
   const [join, mode] = useState(false),
     [busy, set] = useState(false),
     [error, warn] = useState(""),
-    [email, keep] = useState("");
+    [email, keep] = useState(""),
+    // Age gate on the Create account tab: "" = not answered yet, so the
+    // form asks "Are you 18 or older?" and a "no" stops signup here and on
+    // the server (see app/api/auth/[...all]/route.ts).
+    [age, setAge] = useState<"" | "yes" | "no">(""),
+    // Show / hide the password text (eye button inside the field).
+    [showPw, setShowPw] = useState(false);
   return (
     <form
       className="grid gap-4"
@@ -40,6 +49,14 @@ export default function Login({ close }: { close: (ok: boolean) => void }) {
           mail = String(fields.get("email")).trim(),
           password = String(fields.get("password"));
         keep(mail);
+        if (join && age !== "yes") {
+          warn(
+            age === "no"
+              ? "You must be 18 or older to create an account."
+              : "Please answer: are you 18 or older?",
+          );
+          return;
+        }
         set(true);
         warn("");
         try {
@@ -48,7 +65,9 @@ export default function Login({ close }: { close: (ok: boolean) => void }) {
                 name: String(fields.get("name")).trim(),
                 email: mail,
                 password,
-              })
+                // The server refuses any signup without this confirmed flag.
+                isAdult: true,
+              } as Parameters<typeof client.signUp.email>[0])
             : await client.signIn.email({ email: mail, password });
           if (result.error) {
             const err = result.error as { code?: string; message?: string };
@@ -80,6 +99,7 @@ export default function Login({ close }: { close: (ok: boolean) => void }) {
           className={!join ? "active" : undefined}
           onClick={() => {
             mode(false);
+            setShowPw(false);
             warn("");
           }}
         >
@@ -92,6 +112,7 @@ export default function Login({ close }: { close: (ok: boolean) => void }) {
           className={join ? "active" : undefined}
           onClick={() => {
             mode(true);
+            setShowPw(false);
             warn("");
           }}
         >
@@ -100,7 +121,7 @@ export default function Login({ close }: { close: (ok: boolean) => void }) {
       </div>
       <p>
         {join
-          ? "New here? Pick a player name, email and password (8+ characters) to save your work."
+          ? "New here? Pick a player name, email and password (8+ characters) to save your work. You must be 18 or older to create an account."
           : "Welcome back. Log in to save your work and reopen it on any device."}
       </p>
       {join && (
@@ -122,18 +143,80 @@ export default function Login({ close }: { close: (ok: boolean) => void }) {
       </label>
       <label>
         Password
-        <input
-          name="password"
-          required
-          minLength={8}
-          maxLength={128}
-          placeholder="At least 8 characters"
-          type="password"
-          autoComplete={join ? "new-password" : "current-password"}
-        />
+        <span className="pwField">
+          <input
+            name="password"
+            required
+            minLength={8}
+            maxLength={128}
+            placeholder="At least 8 characters"
+            type={showPw ? "text" : "password"}
+            autoComplete={join ? "new-password" : "current-password"}
+          />
+          <button
+            type="button"
+            className="pwToggle"
+            aria-label={showPw ? "Hide password" : "Show password"}
+            aria-pressed={showPw}
+            title={showPw ? "Hide password" : "Show password"}
+            onClick={() => setShowPw((v) => !v)}
+          >
+            {showPw ? <EyeOff size={18} /> : <Eye size={18} />}
+          </button>
+        </span>
       </label>
+      {join && (
+        <div
+          className="ageGate"
+          role="radiogroup"
+          aria-labelledby="ageGateAsk"
+        >
+          <span className="ageAsk" id="ageGateAsk">
+            Are you 18 or older?
+          </span>
+          <div className="ageChoices">
+            <label
+              className={"ageChoice" + (age === "yes" ? " isOn" : "")}
+            >
+              <input
+                type="radio"
+                name="age18"
+                value="yes"
+                checked={age === "yes"}
+                onChange={() => {
+                  setAge("yes");
+                  warn("");
+                }}
+              />
+              <span>Yes, 18+</span>
+            </label>
+            <label
+              className={
+                "ageChoice" + (age === "no" ? " isOn isNo" : "")
+              }
+            >
+              <input
+                type="radio"
+                name="age18"
+                value="no"
+                checked={age === "no"}
+                onChange={() => {
+                  setAge("no");
+                  warn("");
+                }}
+              />
+              <span>No, under 18</span>
+            </label>
+          </div>
+          {age === "no" && (
+            <p className="ageGateNote" role="status">
+              You must be 18 or older to create an account.
+            </p>
+          )}
+        </div>
+      )}
       {error && <p role="alert">{error}</p>}
-      <button disabled={busy} className="primary">
+      <button disabled={busy || (join && age === "no")} className="primary">
         {busy ? "Please wait…" : join ? "Create account" : "Log in"}
       </button>
     </form>

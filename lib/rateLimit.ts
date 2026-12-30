@@ -58,8 +58,22 @@ export function tryAction(
   return true;
 }
 
-// Fixed-window limiter for fast authenticated loops (plan pushes): returns
-// true while the caller's rate in the window is under `max`.
+// Sliding-window limiter for fast authenticated loops (plan pushes): true
+// while the caller has fewer than `max` accepted calls in the last
+// `windowMs`. Refused calls are NOT recorded and do not extend anything, so
+// a client that pauses recovers as soon as its old calls age out (unlike
+// tryAction, whose lockout stretches on every further attempt — wrong for
+// a live stream that keeps sending while a leader draws).
 export function rateOk(key: string, max: number, windowMs: number): boolean {
-  return tryAction(key, max, windowMs, windowMs);
+  const now = Date.now();
+  prune(now);
+  let b = buckets.get(key);
+  if (!b) {
+    b = { hits: [], blockedUntil: 0 };
+    buckets.set(key, b);
+  }
+  b.hits = b.hits.filter((t) => now - t < windowMs);
+  if (b.hits.length >= max) return false;
+  b.hits.push(now);
+  return true;
 }
