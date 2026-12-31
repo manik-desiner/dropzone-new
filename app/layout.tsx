@@ -4,10 +4,31 @@ import "@fontsource/inter/600.css";
 import "leaflet/dist/leaflet.css";
 import "./globals.css";
 import { Analytics } from "@vercel/analytics/next";
+import { siteUrl } from "@/lib/siteUrl";
+const title = "Dropzone | PUBG Mobile & BGMI Training Hub";
+const description =
+  "Plan squad rotations, track your match stats and review gameplay for free.";
+// Link previews (WhatsApp, Discord, X, iMessage...): metadataBase makes the
+// share image URL absolute, and the picture itself comes from
+// app/opengraph-image.tsx (served at /opengraph-image).
 export const metadata = {
-  title: "Dropzone | PUBG Mobile & BGMI Training Hub",
-  description:
-    "Plan squad rotations, track your match stats and review gameplay for free.",
+  metadataBase: new URL(siteUrl()),
+  title,
+  description,
+  applicationName: "Dropzone",
+  openGraph: {
+    type: "website",
+    siteName: "Dropzone",
+    title,
+    description,
+    url: "/",
+    locale: "en_US",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title,
+    description,
+  },
 };
 export const viewport = { themeColor: "#0c0d10", colorScheme: "dark" };
 // Applies the saved theme (see lib/theme.ts) before the page paints, so a
