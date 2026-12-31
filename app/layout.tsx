@@ -4,7 +4,13 @@ import "@fontsource/inter/600.css";
 import "leaflet/dist/leaflet.css";
 import "./globals.css";
 import { Analytics } from "@vercel/analytics/next";
+import Script from "next/script";
 import { siteUrl } from "@/lib/siteUrl";
+
+// Google tag (Google Analytics / Tag Manager container). The ID is public —
+// it is printed in the page source by design. Override with
+// NEXT_PUBLIC_GTM_ID in the environment if you ever switch containers.
+const GTM_ID = process.env.NEXT_PUBLIC_GTM_ID ?? "GTM-TDZFHLG3";
 const title = "Dropzone | PUBG Mobile & BGMI Training Hub";
 const description =
   "Plan squad rotations, track your match stats and review gameplay for free.";
@@ -67,6 +73,31 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       suppressHydrationWarning
     >
       <body className="font-sans antialiased">
+        {/* Google tag: the <noscript> part goes immediately after <body>,
+            the script loads after the page becomes interactive. The CSP in
+            next.config.mjs allows googletagmanager.com / google-analytics.com
+            so these are not blocked in production. */}
+        <noscript>
+          <iframe
+            src={`https://www.googletagmanager.com/ns.html?id=${GTM_ID}`}
+            height="0"
+            width="0"
+            style={{ display: "none", visibility: "hidden" }}
+            title="Google tag"
+          />
+        </noscript>
+        {/* Standard Google Tag Manager install (the container itself holds
+            the GA4 "Google tag" for G-C5VTERPYDW, so it must NOT also be
+            configured here or every visit would be counted twice).
+            `gtag` is only a queue function so lib/analytics.ts can send
+            section page views into the same dataLayer. */}
+        <Script id="google-tag" strategy="afterInteractive">
+          {`(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});
+w.gtag=w.gtag||function(){w[l].push(arguments);};
+var f=d.getElementsByTagName(s)[0],j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';
+j.async=true;j.src='https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','${GTM_ID}');`}
+        </Script>
         <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
         {children}
         <Analytics />

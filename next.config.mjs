@@ -45,12 +45,14 @@ const nextConfig = {
                   key: "Content-Security-Policy",
                   value: [
                     "default-src 'self'",
-                    "script-src 'self' 'unsafe-inline'",
+                    // googletagmanager / google-analytics are for the Google
+                    // tag in app/layout.tsx (GTM-TDZFHLG3).
+                    "script-src 'self' 'unsafe-inline' https://www.googletagmanager.com",
                     "style-src 'self' 'unsafe-inline'",
-                    "img-src 'self' data: blob:",
+                    "img-src 'self' data: blob: https://*.google-analytics.com https://*.googletagmanager.com",
                     "font-src 'self' data:",
-                    "connect-src 'self'",
-                    "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://kick.com",
+                    "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com",
+                    "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://kick.com https://www.googletagmanager.com",
                     "media-src 'self' blob:",
                     "object-src 'none'",
                     "base-uri 'self'",

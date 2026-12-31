@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { client } from "@/lib/auth-client";
 import { noteSquad, resetSquad, tellSquad } from "@/lib/squadState";
+import { trackSection } from "@/lib/analytics";
 import {
   handOverSquadLeadership,
   history,
@@ -58,6 +59,18 @@ export default function Hub() {
     [busy, wait] = useState(false),
     [armDelete, setArm] = useState(""),
     [error, warn] = useState("");
+  // Google Analytics: report each section the player opens as a page view
+  // (sections switch in place without changing the URL). The first screen is
+  // already counted by the Google tag when the page loads, so skip it here.
+  const sectionSeen = useRef(false);
+  const sectionKey = view === "Editor" ? `Editor:${work.kind}` : view;
+  useEffect(() => {
+    if (!sectionSeen.current) {
+      sectionSeen.current = true;
+      return;
+    }
+    trackSection(view, work.kind);
+  }, [sectionKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const dialog = useRef<HTMLDialogElement>(null),
     intent = useRef("");
   function login(action = "") {
