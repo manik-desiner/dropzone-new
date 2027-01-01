@@ -17,7 +17,6 @@ import {
   LayoutGrid,
   House,
   Trash2,
-  ChevronsDown,
   Palette,
 } from "lucide-react";
 import { client } from "@/lib/auth-client";
@@ -30,13 +29,29 @@ import {
   save,
 } from "@/app/actions";
 import { Entry, Work, names, fresh, load, tidy } from "@/lib/work";
-import Editor from "./editor";
-import Plan from "./plan";
+import dynamic from "next/dynamic";
 import Login from "./login";
-import Profile from "./profile";
 import Avatar from "./avatar";
-import ThemePicker from "./theme";
-import { About, Terms, Privacy } from "./info";
+import { Logo } from "./logo";
+
+// Screens that are not on the home page are split into their own files and
+// downloaded the first time they are opened, instead of shipping the whole
+// app (planner, replay editor, profile, info pages) before the first screen
+// can be used. ssr:false is fine: none of these is shown on / at load, and
+// the app is a client-rendered single screen.
+const Editor = dynamic(() => import("./editor"), { ssr: false });
+const Plan = dynamic(() => import("./plan"), { ssr: false });
+const Profile = dynamic(() => import("./profile"), { ssr: false });
+const ThemePicker = dynamic(() => import("./theme"), { ssr: false });
+const About = dynamic(() => import("./info").then((m) => m.About), {
+  ssr: false,
+});
+const Terms = dynamic(() => import("./info").then((m) => m.Terms), {
+  ssr: false,
+});
+const Privacy = dynamic(() => import("./info").then((m) => m.Privacy), {
+  ssr: false,
+});
 const icons = [Map, ChartNoAxesColumn, Clapperboard, MessagesSquare];
 const desc = [
   "Map out drops and squad rotations.",
@@ -277,7 +292,7 @@ export default function Hub() {
       <header>
         <div className="wrap flex items-center justify-between">
           <button className="brand" onClick={() => go("Home")}>
-            <ChevronsDown strokeWidth={4} />
+            <Logo />
             DROP<b>ZONE</b>
           </button>
           <nav>{nav}</nav>
@@ -523,7 +538,7 @@ export default function Hub() {
           <div className="footGrid">
             <div className="footBrand">
               <button className="brand" onClick={() => go("Home")}>
-                <ChevronsDown strokeWidth={4} />
+                <Logo />
                 DROP<b>ZONE</b>
               </button>
               <p>

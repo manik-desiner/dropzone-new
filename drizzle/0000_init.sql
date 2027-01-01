@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS "plays" (
   "data" jsonb NOT NULL,
   "updated" timestamp with time zone NOT NULL DEFAULT now()
 );
+-- My Library reads one player's saved work newest first.
+CREATE INDEX IF NOT EXISTS "plays_userId_updated_idx" ON "plays" USING btree ("userId", "updated" DESC);
 
 -- Team Discussion: shared posts (one board for every player).
 CREATE TABLE IF NOT EXISTS "posts" (

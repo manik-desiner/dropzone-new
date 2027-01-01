@@ -15,6 +15,7 @@ import { eq, and, asc, desc } from "drizzle-orm";
 import { randomInt } from "node:crypto";
 import { notifyPlan } from "@/lib/planFeed";
 import { rateOk, tryAction } from "@/lib/rateLimit";
+import { cached, cacheDrop } from "@/lib/cache";
 import { z } from "zod";
 async function owner() {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -23,11 +24,17 @@ async function owner() {
 }
 export async function history() {
   const userId = await owner();
-  return db
-    .select({ id: plays.id, data: plays.data, updated: plays.updated })
-    .from(plays)
-    .where(eq(plays.userId, userId))
-    .orderBy(desc(plays.updated));
+  // One player's saved work; remembered briefly and cleared on save/remove
+  // below, so reopening My Library or returning from the editor skips a DB
+  // round trip.
+  const rows = await cached(`plays:${userId}`, 10_000, () =>
+    db
+      .select({ id: plays.id, data: plays.data, updated: plays.updated })
+      .from(plays)
+      .where(eq(plays.userId, userId))
+      .orderBy(desc(plays.updated)),
+  );
+  return [...rows];
 }
 export async function save(input: Work, id?: string) {
   const userId = await owner(),
@@ -43,6 +50,7 @@ export async function save(input: Work, id?: string) {
         .values({ userId, data })
         .returning({ id: plays.id });
   if (!result.length) throw Error("Unavailable");
+  cacheDrop(`plays:${userId}`);
   return result[0].id;
 }
 export async function remove(id: string) {
@@ -50,6 +58,7 @@ export async function remove(id: string) {
   await db
     .delete(plays)
     .where(and(eq(plays.userId, userId), eq(plays.id, z.uuid().parse(id))));
+  cacheDrop(`plays:${userId}`);
 }
 
 // --- Team Discussion -------------------------------------------------------
@@ -70,17 +79,22 @@ async function viewer() {
 
 export async function listPosts(): Promise<PostRow[]> {
   const me = await viewer();
-  const rows = await db
-    .select({
-      id: posts.id,
-      userId: posts.userId,
-      name: posts.name,
-      body: posts.body,
-      createdAt: posts.createdAt,
-    })
-    .from(posts)
-    .orderBy(desc(posts.createdAt))
-    .limit(100);
+  // The board is the same for every player, so one recent copy is shared by
+  // all of them for a few seconds; posting/removing clears it right away.
+  // `mine` depends on who is asking, so it is worked out per caller.
+  const rows = await cached("posts", 4_000, () =>
+    db
+      .select({
+        id: posts.id,
+        userId: posts.userId,
+        name: posts.name,
+        body: posts.body,
+        createdAt: posts.createdAt,
+      })
+      .from(posts)
+      .orderBy(desc(posts.createdAt))
+      .limit(100),
+  );
   return rows.map((r) => ({
     id: r.id,
     name: r.name,
@@ -97,6 +111,7 @@ export async function addPost(text: string): Promise<void> {
   const body = String(text ?? "").trim();
   if (!body || body.length > 1000) throw Error("Write a message first (up to 1000 characters).");
   await db.insert(posts).values({ userId: me.id, name: me.name, body });
+  cacheDrop("posts");
 }
 
 export async function removePost(id: string): Promise<void> {
@@ -104,6 +119,7 @@ export async function removePost(id: string): Promise<void> {
   await db
     .delete(posts)
     .where(and(eq(posts.userId, userId), eq(posts.id, z.uuid().parse(id))));
+  cacheDrop("posts");
 }
 
 // --- Squad chat (Team Discussion) -------------------------------------------
@@ -124,19 +140,24 @@ export async function listChat(): Promise<ChatRow[] | null> {
   if (!me) return null;
   const m = await membership(me.id);
   if (!m) return null;
-  const rows = await db
-    .select({
-      id: messages.id,
-      userId: messages.userId,
-      name: messages.name,
-      body: messages.body,
-      createdAt: messages.createdAt,
-    })
-    .from(messages)
-    .where(eq(messages.teamId, m.teamId))
-    .orderBy(desc(messages.createdAt))
-    .limit(200);
-  return rows.reverse().map((r) => ({
+  // Every open member polls the chat; one shared copy per team for about a
+  // second means five viewers no longer mean five identical queries.
+  // Sending or deleting a message (or disbanding the team) clears it at once.
+  const rows = await cached(`chat:${m.teamId}`, 1_200, () =>
+    db
+      .select({
+        id: messages.id,
+        userId: messages.userId,
+        name: messages.name,
+        body: messages.body,
+        createdAt: messages.createdAt,
+      })
+      .from(messages)
+      .where(eq(messages.teamId, m.teamId))
+      .orderBy(desc(messages.createdAt))
+      .limit(200),
+  );
+  return [...rows].reverse().map((r) => ({
     id: r.id,
     name: r.name,
     body: r.body,
@@ -150,7 +171,7 @@ export type ChatResult =
 export async function sendChat(text: string): Promise<ChatResult> {
   const me = await viewer();
   if (!me) return { ok: false, error: "Log in to chat with your squad." };
-  const m = await membership(me.id);
+  const m = await liveMembership(me.id);
   if (!m) return { ok: false, error: "Create or join a squad team first." };
   if (!rateOk(`chat:${me.id}`, 30, 60_000))
     return { ok: false, error: "You're sending messages too fast. Wait a moment." };
@@ -162,6 +183,7 @@ export async function sendChat(text: string): Promise<ChatResult> {
     .insert(messages)
     .values({ teamId: m.teamId, userId: me.id, name: me.name, body })
     .returning({ id: messages.id, createdAt: messages.createdAt });
+  cacheDrop(`chat:${m.teamId}`);
   return {
     ok: true,
     row: {
@@ -178,7 +200,7 @@ export async function removeChat(
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const me = await viewer();
   if (!me) return { ok: false, error: "Log in first." };
-  const m = await membership(me.id);
+  const m = await liveMembership(me.id);
   if (!m) return { ok: false, error: "You are not in a team." };
   let mid: string;
   try {
@@ -195,6 +217,7 @@ export async function removeChat(
         eq(messages.teamId, m.teamId),
       ),
     );
+  cacheDrop(`chat:${m.teamId}`);
   return { ok: true };
 }
 
@@ -368,8 +391,65 @@ function cleanCode(raw: unknown) {
     .slice(0, 12);
 }
 
+// Team lookup used by screens that poll (team panel, chat, planner roster).
+// Split into three cache entries with short lives (lib/cache.ts):
+//   mu:<userId>  -> the team a player is in        (10s, changes only on join/leave)
+//   mt:<teamId>  -> code, leader, "planning started" (0.9s, shared by all members)
+//   tr:<teamId>  -> the member roster                (0.9s, shared by all members)
+// Every action that changes a team calls cacheDrop on the keys it affects,
+// so on the server that made the change the next read is fresh immediately;
+// the short TTL bounds staleness across separate server instances.
+type TeamInfo = {
+  code: string;
+  leaderId: string;
+  planningStartedAt: string | null;
+};
+
+function teamInfo(teamId: string): Promise<TeamInfo | null> {
+  return cached(`mt:${teamId}`, 900, async () => {
+    const t = await db
+      .select({
+        code: teams.code,
+        leaderId: teams.leaderId,
+        planningStartedAt: teams.planningStartedAt,
+      })
+      .from(teams)
+      .where(eq(teams.id, teamId))
+      .limit(1);
+    if (!t.length) return null;
+    return {
+      code: t[0].code,
+      leaderId: t[0].leaderId,
+      planningStartedAt: t[0].planningStartedAt?.toISOString() ?? null,
+    };
+  });
+}
+
 // The team a player belongs to (stale rows cleaned up).
 async function membership(userId: string) {
+  const teamId = await cached(`mu:${userId}`, 10_000, async () => {
+    const mine = await db
+      .select({ teamId: teamMembers.teamId })
+      .from(teamMembers)
+      .where(eq(teamMembers.userId, userId))
+      .limit(1);
+    return mine.length ? mine[0].teamId : null;
+  });
+  if (!teamId) return null;
+  const t = await teamInfo(teamId);
+  if (!t) {
+    // The player points at a team that no longer exists: forget the cached
+    // pointer and clean up any leftover rows.
+    cacheDrop(`mu:${userId}`);
+    await db.delete(teamMembers).where(eq(teamMembers.teamId, teamId));
+    return null;
+  }
+  return { teamId, ...t };
+}
+
+// Uncached membership for actions that are about to change the team: they
+// must decide on the current database state, never a remembered one.
+async function liveMembership(userId: string) {
   const mine = await db
     .select({ teamId: teamMembers.teamId })
     .from(teamMembers)
@@ -401,16 +481,18 @@ async function membership(userId: string) {
 async function teamFor(userId: string): Promise<TeamRow | null> {
   const m = await membership(userId);
   if (!m) return null;
-  const rows = await db
-    .select({
-      userId: teamMembers.userId,
-      name: teamMembers.name,
-      ready: teamMembers.ready,
-      joinedAt: teamMembers.joinedAt,
-    })
-    .from(teamMembers)
-    .where(eq(teamMembers.teamId, m.teamId))
-    .orderBy(asc(teamMembers.joinedAt), asc(teamMembers.id));
+  const rows = await cached(`tr:${m.teamId}`, 900, () =>
+    db
+      .select({
+        userId: teamMembers.userId,
+        name: teamMembers.name,
+        ready: teamMembers.ready,
+        joinedAt: teamMembers.joinedAt,
+      })
+      .from(teamMembers)
+      .where(eq(teamMembers.teamId, m.teamId))
+      .orderBy(asc(teamMembers.joinedAt), asc(teamMembers.id)),
+  );
   return {
     id: m.teamId,
     code: m.code,
@@ -449,7 +531,7 @@ async function nextMember(teamId: string, excludeUserId: string) {
 export async function handOverSquadLeadership(): Promise<TeamResult> {
   const me = await viewer();
   if (!me) return { ok: false, error: "Log in first." };
-  const m = await membership(me.id);
+  const m = await liveMembership(me.id);
   if (!m) return { ok: true, team: null };
   if (m.leaderId !== me.id) return { ok: true, team: await teamFor(me.id) };
   const next = await nextMember(m.teamId, me.id);
@@ -467,6 +549,7 @@ export async function handOverSquadLeadership(): Promise<TeamResult> {
         and(eq(teamMembers.teamId, m.teamId), eq(teamMembers.userId, next)),
       );
   });
+  cacheDrop(`mt:${m.teamId}`, `tr:${m.teamId}`);
   return { ok: true, team: await teamFor(me.id) };
 }
 
@@ -475,7 +558,7 @@ export async function handOverSquadLeadership(): Promise<TeamResult> {
 export async function setTeamReady(ready: boolean): Promise<TeamResult> {
   const me = await viewer();
   if (!me) return { ok: false, error: "Log in first to mark yourself ready." };
-  const m = await membership(me.id);
+  const m = await liveMembership(me.id);
   if (!m) return { ok: false, error: "Join a team first to get ready." };
   if (m.leaderId === me.id)
     return {
@@ -495,6 +578,7 @@ export async function setTeamReady(ready: boolean): Promise<TeamResult> {
     .update(teams)
     .set({ planningStartedAt: null })
     .where(eq(teams.id, m.teamId));
+  cacheDrop(`mt:${m.teamId}`, `tr:${m.teamId}`);
   return { ok: true, team: await teamFor(me.id) };
 }
 
@@ -504,7 +588,7 @@ export async function setTeamReady(ready: boolean): Promise<TeamResult> {
 export async function startTeamPlanning(): Promise<TeamResult> {
   const me = await viewer();
   if (!me) return { ok: false, error: "Log in first to start planning." };
-  const m = await membership(me.id);
+  const m = await liveMembership(me.id);
   if (!m) return { ok: false, error: "Create or join a team first." };
   if (m.leaderId !== me.id)
     return { ok: false, error: "Only the team leader can start planning." };
@@ -527,6 +611,7 @@ export async function startTeamPlanning(): Promise<TeamResult> {
     .update(teams)
     .set({ planningStartedAt: new Date() })
     .where(eq(teams.id, m.teamId));
+  cacheDrop(`mt:${m.teamId}`);
   return { ok: true, team: await teamFor(me.id) };
 }
 
@@ -535,8 +620,9 @@ export async function createTeam(): Promise<TeamResult> {
   const me = await viewer();
   if (!me) return { ok: false, error: "Log in first to create a team." };
   // A light membership check first: the common case (not in a team yet)
-  // skips loading the full roster.
-  if (await membership(me.id)) return { ok: true, team: await teamFor(me.id) };
+  // skips loading the full roster. Uses the database directly so a just-left
+  // team is never mistaken for the current one.
+  if (await liveMembership(me.id)) return { ok: true, team: await teamFor(me.id) };
   for (let attempt = 0; attempt < 8; attempt++) {
     const code = teamCode();
     try {
@@ -550,6 +636,7 @@ export async function createTeam(): Promise<TeamResult> {
           .values({ teamId: row.id, userId: me.id, name: me.name });
         return row;
       });
+      cacheDrop(`mu:${me.id}`, `tr:${t.id}`);
       // The player who just created the team is its only member, so the
       // answer needs no further reads.
       return {
@@ -570,6 +657,9 @@ export async function createTeam(): Promise<TeamResult> {
       const err = e as { code?: string; cause?: { code?: string } };
       if ((err.code ?? err.cause?.code) !== "23505") throw e;
     }
+    // Lost a race (code taken, or this player joined a team meanwhile):
+    // forget the cached "not in a team" pointer before asking again.
+    cacheDrop(`mu:${me.id}`);
     const team = await teamFor(me.id);
     if (team) return { ok: true, team };
   }
@@ -607,6 +697,9 @@ export async function joinTeam(raw: string): Promise<TeamResult> {
       ok: false,
       error: "No team uses that code. Check the code with your teammate.",
     };
+  // Read the current membership from the database, not the short-lived
+  // cache, so a player who just left another team can join this one.
+  cacheDrop(`mu:${me.id}`);
   const existing = await teamFor(me.id);
   if (existing) {
     if (existing.code === t[0].code) return { ok: true, team: existing };
@@ -623,6 +716,7 @@ export async function joinTeam(raw: string): Promise<TeamResult> {
     const err = e as { code?: string; cause?: { code?: string } };
     if ((err.code ?? err.cause?.code) !== "23505") throw e;
   }
+  cacheDrop(`mu:${me.id}`, `tr:${t[0].id}`);
   const joined = await teamFor(me.id);
   if (!joined)
     return { ok: false, error: "Could not join that team. Please try again." };
@@ -637,7 +731,7 @@ export async function joinTeam(raw: string): Promise<TeamResult> {
 export async function leaveTeam(expectedTeamId?: string): Promise<TeamResult> {
   const me = await viewer();
   if (!me) return { ok: false, error: "Log in first." };
-  const m = await membership(me.id);
+  const m = await liveMembership(me.id);
   if (!m) return { ok: true, team: null };
   if (
     typeof expectedTeamId === "string" &&
@@ -665,9 +759,11 @@ export async function leaveTeam(expectedTeamId?: string): Promise<TeamResult> {
         );
       await tx.delete(teamMembers).where(eq(teamMembers.userId, me.id));
     });
+    cacheDrop(`mu:${me.id}`, `mt:${m.teamId}`, `tr:${m.teamId}`);
     return { ok: true, team: null };
   }
   await db.delete(teamMembers).where(eq(teamMembers.userId, me.id));
+  cacheDrop(`mu:${me.id}`, `tr:${m.teamId}`);
   return { ok: true, team: null };
 }
 
@@ -677,7 +773,7 @@ export async function leaveTeam(expectedTeamId?: string): Promise<TeamResult> {
 export async function disbandTeam(expectedTeamId?: string): Promise<TeamResult> {
   const me = await viewer();
   if (!me) return { ok: false, error: "Log in first." };
-  const m = await membership(me.id);
+  const m = await liveMembership(me.id);
   if (!m) return { ok: true, team: null };
   if (m.leaderId !== me.id)
     return { ok: false, error: "Only the team leader can disband the team." };
@@ -695,6 +791,12 @@ export async function disbandTeam(expectedTeamId?: string): Promise<TeamResult> 
     await tx.delete(teamMembers).where(eq(teamMembers.teamId, m.teamId));
     await tx.delete(teams).where(eq(teams.id, m.teamId));
   });
+  cacheDrop(
+    `mu:${me.id}`,
+    `mt:${m.teamId}`,
+    `tr:${m.teamId}`,
+    `chat:${m.teamId}`,
+  );
   return { ok: true, team: null };
 }
 
@@ -702,7 +804,7 @@ export async function disbandTeam(expectedTeamId?: string): Promise<TeamResult> 
 export async function makeLeader(memberId: string): Promise<TeamResult> {
   const me = await viewer();
   if (!me) return { ok: false, error: "Log in first." };
-  const m = await membership(me.id);
+  const m = await liveMembership(me.id);
   if (!m) return { ok: false, error: "You are not in a team." };
   if (m.leaderId !== me.id)
     return { ok: false, error: "Only the team leader can pass on leadership." };
@@ -731,5 +833,6 @@ export async function makeLeader(memberId: string): Promise<TeamResult> {
         and(eq(teamMembers.teamId, m.teamId), eq(teamMembers.userId, memberId)),
       );
   });
+  cacheDrop(`mt:${m.teamId}`, `tr:${m.teamId}`);
   return { ok: true, team: await teamFor(me.id) };
 }

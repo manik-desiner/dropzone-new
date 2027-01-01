@@ -1,4 +1,4 @@
-import { pgTable, text, timestamp, boolean } from "drizzle-orm/pg-core";
+import { pgTable, text, timestamp, boolean, index } from "drizzle-orm/pg-core";
 
 // --- Better Auth required tables -------------------------------------------
 // Column names are camelCase to match Better Auth's defaults. Do not rename.
@@ -115,12 +115,18 @@ export const teamPlanOps = pgTable("teamPlanOps", {
   ops: jsonb("ops").$type<PlanOp[]>().notNull(),
   createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
 });
-export const plays = pgTable("plays", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  userId: text("userId").notNull(),
-  data: jsonb("data").$type<Work>().notNull(),
-  updated: timestamp("updated", { withTimezone: true }).defaultNow().notNull(),
-});
+export const plays = pgTable(
+  "plays",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: text("userId").notNull(),
+    data: jsonb("data").$type<Work>().notNull(),
+    updated: timestamp("updated", { withTimezone: true }).defaultNow().notNull(),
+  },
+  // "My Library" loads one player's saved work newest first; without this
+  // index every open scanned the whole table as it grew.
+  (t) => [index("plays_userId_updated_idx").on(t.userId, t.updated.desc())],
+);
 // Add your app tables below. This example uses personally owned rows keyed by
 // the Better Auth user ID. Preserve existing IDs/relationships during migrations;
 // tenant/shared tables follow their actual authorization model.

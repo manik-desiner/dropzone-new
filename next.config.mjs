@@ -15,6 +15,30 @@ const nextConfig = {
     // development/preview only allow those ancestors instead.
     const preview = Boolean(process.env.FREECODE_PREVIEW_HOST);
     return [
+      // Map tiles, map photos and the planner's knowledge files never change
+      // once added (knowledge URLs carry ?v=). Without this they were served
+      // with max-age=0, so every repeat planner visit revalidated dozens of
+      // tile files. A month in the browser cache with a stale-while-revalidate
+      // window keeps the map opening fast while still picking up replaced
+      // files on a later visit.
+      {
+        source: "/maps/:path*",
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "public, max-age=2592000, stale-while-revalidate=86400",
+          },
+        ],
+      },
+      {
+        source: "/knowledge/:path*",
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "public, max-age=604800, stale-while-revalidate=86400",
+          },
+        ],
+      },
       {
         source: "/:path*",
         headers: [
