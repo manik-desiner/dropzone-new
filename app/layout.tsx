@@ -99,6 +99,20 @@ j.async=true;j.src='https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNo
 })(window,document,'script','dataLayer','${GTM_ID}');`}
         </Script>
         <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
+        {/* Structured data: tells Google the site name is "Dropzone" (so
+            search results show it instead of the raw domain). */}
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify({
+              "@context": "https://schema.org",
+              "@type": "WebSite",
+              name: "Dropzone",
+              alternateName: "Dropzone | PUBG Mobile & BGMI Training Hub",
+              url: `${siteUrl()}/`,
+            }),
+          }}
+        />
         {children}
         <Analytics />
       </body>
