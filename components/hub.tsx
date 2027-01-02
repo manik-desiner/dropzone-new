@@ -378,8 +378,8 @@ export default function Hub() {
               <b>Win more.</b>
             </h1>
             <p>
-              Plan your rotations, track performance, review gameplay and talk
-              strategy with your squad in one free training hub.
+              Map Planner, map analysis and stats, Replay Review and Team
+              Discussion — plan rotations and win more with your squad, free.
             </p>
             <div className="flex items-center gap-3">
               <button className="primary" onClick={() => open(0)}>

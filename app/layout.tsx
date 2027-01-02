@@ -13,7 +13,7 @@ import { siteUrl } from "@/lib/siteUrl";
 const GTM_ID = process.env.NEXT_PUBLIC_GTM_ID ?? "GTM-TDZFHLG3";
 const title = "Dropzone | PUBG Mobile & BGMI Training Hub";
 const description =
-  "Plan squad rotations, track your match stats and review gameplay for free.";
+  "Free PUBG Mobile & BGMI training hub: Map Planner, map analysis and stats, Replay Review and Team Discussion for squads.";
 // Link previews (WhatsApp, Discord, X, iMessage...): metadataBase makes the
 // share image URL absolute, and the picture itself comes from
 // app/opengraph-image.tsx (served at /opengraph-image).
@@ -106,10 +106,34 @@ j.async=true;j.src='https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNo
           dangerouslySetInnerHTML={{
             __html: JSON.stringify({
               "@context": "https://schema.org",
-              "@type": "WebSite",
-              name: "Dropzone",
-              alternateName: "Dropzone | PUBG Mobile & BGMI Training Hub",
-              url: `${siteUrl()}/`,
+              "@graph": [
+                {
+                  "@type": "WebSite",
+                  name: "Dropzone",
+                  alternateName: "Dropzone | PUBG Mobile & BGMI Training Hub",
+                  url: `${siteUrl()}/`,
+                },
+                {
+                  "@type": "WebApplication",
+                  name: "Dropzone",
+                  applicationCategory: "GameApplication",
+                  operatingSystem: "Web",
+                  url: `${siteUrl()}/`,
+                  isAccessibleForFree: true,
+                  offers: {
+                    "@type": "Offer",
+                    price: "0",
+                    priceCurrency: "USD",
+                  },
+                  featureList: [
+                    "Map Planner",
+                    "Map analysis and stats",
+                    "Replay Review",
+                    "Team Discussion",
+                    "Squad chat",
+                  ],
+                },
+              ],
             }),
           }}
         />
