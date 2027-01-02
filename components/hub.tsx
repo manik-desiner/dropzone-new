@@ -248,7 +248,9 @@ export default function Hub() {
     </>
   );
   const cards = (
-    <section>
+    // id="tools" is the anchor used by the BreadcrumbList structured data in
+    // lib/schema.ts (second breadcrumb: Home > Training tools).
+    <section id="tools">
       <h2>
         <i />
         {view === "Home" ? "Training tools" : "All tools"}

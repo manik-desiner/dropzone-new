@@ -6,6 +6,7 @@ import "./globals.css";
 import { Analytics } from "@vercel/analytics/next";
 import Script from "next/script";
 import { siteUrl } from "@/lib/siteUrl";
+import { siteSchema } from "@/lib/schema";
 
 // Google tag (Google Analytics / Tag Manager container). The ID is public —
 // it is printed in the page source by design. Override with
@@ -99,42 +100,13 @@ j.async=true;j.src='https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNo
 })(window,document,'script','dataLayer','${GTM_ID}');`}
         </Script>
         <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
-        {/* Structured data: tells Google the site name is "Dropzone" (so
-            search results show it instead of the raw domain). */}
+        {/* Structured data (Organization, WebSite, SoftwareApplication,
+            BreadcrumbList): tells Google the site name is "Dropzone", what
+            the app does, and which tools it offers. Built in lib/schema.ts. */}
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{
-            __html: JSON.stringify({
-              "@context": "https://schema.org",
-              "@graph": [
-                {
-                  "@type": "WebSite",
-                  name: "Dropzone",
-                  alternateName: "Dropzone | PUBG Mobile & BGMI Training Hub",
-                  url: `${siteUrl()}/`,
-                },
-                {
-                  "@type": "WebApplication",
-                  name: "Dropzone",
-                  applicationCategory: "GameApplication",
-                  operatingSystem: "Web",
-                  url: `${siteUrl()}/`,
-                  isAccessibleForFree: true,
-                  offers: {
-                    "@type": "Offer",
-                    price: "0",
-                    priceCurrency: "USD",
-                  },
-                  featureList: [
-                    "Map Planner",
-                    "Map analysis and stats",
-                    "Replay Review",
-                    "Team Discussion",
-                    "Squad chat",
-                  ],
-                },
-              ],
-            }),
+            __html: JSON.stringify(siteSchema(siteUrl())),
           }}
         />
         {children}
