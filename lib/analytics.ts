@@ -1,14 +1,13 @@
-// Section-level analytics for Dropzone. The app is a single page whose
-// sections (Map Planner, Stats, Replay Review, Team Discussion, Squad
-// Planner...) are switched in React state without changing the URL, so a
-// plain GA4 page view would only ever show "/". Each time the player opens
-// a different section we send a virtual page_view through the same Google
-// tag (GTM container -> GA4 Google tag G-C5VTERPYDW), so Google Analytics
-// reports show which tools are used.
+// Legacy section-level analytics for Dropzone.
 //
-// gtag() only queues commands on window.dataLayer; the Google tag loaded by
-// app/layout.tsx picks them up. If the tag is blocked (ad blocker) this is
-// a harmless no-op, and nothing is sent when analytics has not loaded.
+// The app used to be a single page whose sections were switched in React
+// state without changing the URL, so it sent virtual page views from here.
+// Every screen now has its own URL (/planner, /stats, /replay, /team, ...)
+// and the GTM container's GA4 page_view tag already counts client-side
+// navigations (it listens for history changes), so the app no longer calls
+// trackSection() — doing so would count every page twice.
+//
+// Kept only so older imports keep type-checking; nothing calls it.
 
 type GtagWindow = Window & {
   dataLayer?: unknown[];
@@ -61,10 +60,8 @@ const TITLES: Record<string, string> = {
   editor: "Editor",
 };
 
-// Send a virtual page view for the section the player just opened. Only
-// called for section *changes* (the first screen is already counted by the
-// Google tag's own page_view when the page loads), so nothing is counted
-// twice and the landing page is never missed if the tag loads late.
+// Send a virtual page view for the section the player just opened. Unused
+// on the multi-page app — see the note at the top of this file.
 export function trackSection(view: string, kind?: number) {
   if (typeof window === "undefined") return;
   const w = window as GtagWindow;

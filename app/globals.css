@@ -3358,3 +3358,241 @@ aside .themePick {
     font-size: 15px;
   }
 }
+
+/* ---------- Real page links (Next.js <Link> renders <a>) ----------
+   The header, footer and buttons used to be <button>s switched in React
+   state; each screen now has its own URL, so the same controls are links.
+   These rules give the links the same look and hover/focus feedback the
+   buttons had. */
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  color: var(--foreground);
+}
+/* Header tabs and mobile menu entries */
+header nav a,
+aside a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-weight: 600;
+  transition: 0.2s;
+}
+header nav a {
+  height: 100%;
+  white-space: nowrap;
+  outline: none;
+}
+aside a {
+  height: 44px;
+}
+header nav a:hover,
+header nav a:focus-visible,
+aside a:hover,
+aside a:focus-visible {
+  color: var(--accent-ink);
+}
+header nav a:focus-visible:not([aria-current]) {
+  box-shadow: inset 0 -2px color-mix(in srgb, var(--primary) 55%, transparent);
+}
+/* Primary / outline / guide links act like the buttons of the same name. */
+a.primary,
+a.outlineBtn,
+a.guide {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: fit-content;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: 0.2s;
+}
+a.primary {
+  font-weight: 700;
+}
+a.outlineBtn:hover,
+a.outlineBtn:focus-visible,
+a.guide:hover,
+a.guide:focus-visible {
+  color: var(--accent-ink);
+  border-color: var(--accent-ink);
+}
+/* On the dark hero photo the bright accent is the readable hover colour. */
+.hero a.guide {
+  color: #fafafa;
+}
+.hero a.guide:hover,
+.hero a.guide:focus-visible {
+  color: var(--primary);
+}
+/* Profile avatar link */
+a.avatarBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+/* Tool cards are links to /planner, /team, /replay and /stats */
+a.card {
+  display: flex;
+  color: inherit;
+  cursor: pointer;
+  transition: 0.2s;
+}
+/* "How it works" rows and library rows */
+a.row {
+  color: var(--muted);
+  transition: 0.2s;
+}
+a.row:hover,
+a.row:focus-visible {
+  color: var(--foreground);
+}
+a.row:hover strong,
+a.row:focus-visible strong {
+  color: var(--accent-ink);
+}
+/* Plain links inside the page (for example "back to Team Discussion") */
+main a:not([class]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-weight: 600;
+  transition: 0.2s;
+}
+main a:not([class]):hover,
+main a:not([class]):focus-visible {
+  color: var(--accent-ink);
+}
+/* Footer columns */
+.footCol a {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  padding: 5px 0;
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  transition: 0.2s;
+}
+.footCol a:hover,
+.footCol a:focus-visible {
+  color: var(--accent-ink);
+}
+@media (min-width: 768px) and (max-width: 1099px) {
+  header nav a {
+    gap: 5px;
+    font-size: 12.5px;
+  }
+}
+@media (max-width: 600px) {
+  .hero a.primary,
+  .hero a.guide {
+    font-size: 13px;
+    padding-inline: 11px;
+    gap: 6px;
+    height: 42px;
+  }
+  .hero a.guide {
+    border: none;
+    background: none;
+    padding-inline: 0;
+  }
+}
+
+/* ---------- /login and /signup page ---------- */
+.panel.authPanel {
+  width: min(440px, 100%);
+  margin: 32px auto 0;
+  padding: 28px;
+}
+
+/* ---------- /maps page ---------- */
+.mapGrid {
+  display: grid;
+  gap: 16px;
+  margin-top: 8px;
+}
+@media (min-width: 640px) {
+  .mapGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1000px) {
+  .mapGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.mapCard {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--card);
+}
+.mapShot {
+  display: block;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  background: var(--map-bg);
+}
+.mapShot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.35s;
+}
+.mapShot:hover img,
+.mapShot:focus-visible img {
+  transform: scale(1.04);
+}
+.mapBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px 18px;
+}
+.mapBody h3 {
+  font: italic 800 24px/1 "Barlow Condensed", sans-serif;
+  text-transform: uppercase;
+  letter-spacing: -0.2px;
+}
+.mapStats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin: 0;
+}
+.mapStats div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.mapStats dt {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.mapStats dd {
+  margin: 0;
+  font: italic 800 21px/1.1 "Barlow Condensed", sans-serif;
+  color: var(--foreground);
+}
+.mapBody .outlineBtn {
+  height: 40px;
+  margin-top: auto;
+  padding-inline: 14px;
+  font-size: 13px;
+}

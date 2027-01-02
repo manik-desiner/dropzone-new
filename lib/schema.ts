@@ -62,19 +62,24 @@ export function siteSchema(base: string) {
         image: `${base}/logo.webp`,
         publisher: { "@id": org },
       },
-      {
-        "@type": "BreadcrumbList",
-        "@id": `${base}/#breadcrumb`,
-        itemListElement: [
-          { "@type": "ListItem", position: 1, name: "Home", item: home },
-          {
-            "@type": "ListItem",
-            position: 2,
-            name: "Training tools",
-            item: `${base}/#tools`,
-          },
-        ],
-      },
     ],
+  };
+}
+
+// BreadcrumbList for one page: Home first, then the current page. Rendered
+// per page (see components/jsonld.tsx) because each route has its own trail.
+export function breadcrumbSchema(
+  base: string,
+  items: { name: string; path: string }[],
+) {
+  return {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: items.map((it, i) => ({
+      "@type": "ListItem",
+      position: i + 1,
+      name: it.name,
+      item: `${base}${it.path === "/" ? "/" : it.path}`,
+    })),
   };
 }

@@ -28,8 +28,19 @@ function explain(code: string, message: string, join: boolean): string {
     : "Could not log in. Check your details and try again.";
 }
 
-export default function Login({ close }: { close: (ok: boolean) => void }) {
-  const [join, mode] = useState(false),
+export default function Login({
+  close,
+  initialJoin = false,
+  onMode,
+}: {
+  close: (ok: boolean) => void;
+  // Start on the "Create account" tab (the /signup page).
+  initialJoin?: boolean;
+  // Told when the player switches tabs, so /login and /signup keep the URL
+  // in step with the visible form.
+  onMode?: (join: boolean) => void;
+}) {
+  const [join, mode] = useState(initialJoin),
     [busy, set] = useState(false),
     [error, warn] = useState(""),
     [email, keep] = useState(""),
@@ -99,6 +110,7 @@ export default function Login({ close }: { close: (ok: boolean) => void }) {
           className={!join ? "active" : undefined}
           onClick={() => {
             mode(false);
+            onMode?.(false);
             setShowPw(false);
             warn("");
           }}
@@ -112,6 +124,7 @@ export default function Login({ close }: { close: (ok: boolean) => void }) {
           className={join ? "active" : undefined}
           onClick={() => {
             mode(true);
+            onMode?.(true);
             setShowPw(false);
             warn("");
           }}

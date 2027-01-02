@@ -7,6 +7,7 @@ import { Analytics } from "@vercel/analytics/next";
 import Script from "next/script";
 import { siteUrl } from "@/lib/siteUrl";
 import { siteSchema } from "@/lib/schema";
+import Hub from "@/components/hub";
 
 // Google tag (Google Analytics / Tag Manager container). The ID is public —
 // it is printed in the page source by design. Override with
@@ -20,7 +21,7 @@ const description =
 // app/opengraph-image.tsx (served at /opengraph-image).
 export const metadata = {
   metadataBase: new URL(siteUrl()),
-  title,
+  title: { default: title, template: "%s · Dropzone" },
   description,
   applicationName: "Dropzone",
   openGraph: {
@@ -90,8 +91,10 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         {/* Standard Google Tag Manager install (the container itself holds
             the GA4 "Google tag" for G-C5VTERPYDW, so it must NOT also be
             configured here or every visit would be counted twice).
-            `gtag` is only a queue function so lib/analytics.ts can send
-            section page views into the same dataLayer. */}
+            The container's GA4 page_view tag also listens for history
+            changes (pushState / replaceState / popstate), so moving between
+            the App Router pages is counted automatically — the app never
+            sends a manual page_view (that would double-count). */}
         <Script id="google-tag" strategy="afterInteractive">
           {`(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});
 w.gtag=w.gtag||function(){w[l].push(arguments);};
@@ -100,16 +103,19 @@ j.async=true;j.src='https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNo
 })(window,document,'script','dataLayer','${GTM_ID}');`}
         </Script>
         <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
-        {/* Structured data (Organization, WebSite, SoftwareApplication,
-            BreadcrumbList): tells Google the site name is "Dropzone", what
-            the app does, and which tools it offers. Built in lib/schema.ts. */}
+        {/* Site-wide structured data (Organization, WebSite,
+            SoftwareApplication): tells Google the site name is "Dropzone"
+            and what the app does. Each public page adds its own
+            BreadcrumbList (components/jsonld.tsx). Built in lib/schema.ts. */}
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{
             __html: JSON.stringify(siteSchema(siteUrl())),
           }}
         />
-        {children}
+        {/* The shared header/footer/login dialog/voice provider stay mounted
+            while the route changes (see components/hub.tsx). */}
+        <Hub>{children}</Hub>
         <Analytics />
       </body>
     </html>
